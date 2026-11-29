@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.5.1';
+  const APP_VER = '1.5.2';
   const DB_NAME = 'renjana-kasir', DB_VER = 2;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -231,6 +231,11 @@
   const W = 32, HR = '-'.repeat(W);
   function center(s) { s = String(s); if (s.length >= W) return s.slice(0, W); return ' '.repeat(Math.floor((W - s.length) / 2)) + s; }
   function lr(a, b) { a = String(a); b = String(b); const sp = W - a.length - b.length; return sp >= 1 ? a + ' '.repeat(sp) + b : a.slice(0, Math.max(0, W - b.length - 1)) + ' ' + b; }
+  function lrs(a, b) {
+    a = String(a); b = String(b);
+    if (a.length + b.length + 1 <= W) return [lr(a, b)];
+    const out = [a]; wrap(b).forEach(x => out.push(' '.repeat(Math.max(0, W - x.length)) + x)); return out;
+  }
   function wrap(s) { const out = []; s = String(s); while (s.length > W) { let i = s.lastIndexOf(' ', W); if (i <= 0) i = W; out.push(s.slice(0, i)); s = s.slice(i).trim(); } out.push(s); return out; }
   function headLines() {
     const c = cfg(), L = [];
@@ -241,8 +246,8 @@
   }
   function receiptLines(t) {
     const L = headLines();
-    L.push(HR, lr('No', t.no), lr('Tanggal', fdts(t.ts)), lr('Kasir', t.userNama));
-    if (t.pelanggan) L.push(lr('Pelanggan', t.pelanggan));
+    L.push(HR, lr('No', t.no), lr('Tanggal', fdts(t.ts)), ...lrs('Kasir', t.userNama));
+    if (t.pelanggan) L.push(...lrs('Pelanggan', t.pelanggan));
     L.push(HR);
     t.items.forEach(i => { wrap(i.nama).forEach(x => L.push(x)); L.push(lr(' ' + i.qty + ' x ' + rp(i.harga), rp(i.qty * i.harga))); if (i.catatan) wrap(' * ' + i.catatan).forEach(x => L.push(x)); });
     L.push(HR, lr('Subtotal', rp(t.subtotal)));
@@ -256,11 +261,44 @@
   }
   function shiftLines(sh) {
     const L = headLines(), r = sh.ringkas || {};
-    L.push(center('LAPORAN SHIFT'), HR, lr('Buka', fdts(sh.openTs)), lr('Oleh', sh.userNama), lr('Tutup', fdts(sh.closeTs)), lr('Oleh', sh.closedBy), HR,
+    L.push(center('LAPORAN SHIFT'), HR, lr('Buka', fdts(sh.openTs)), ...lrs('Oleh', sh.userNama), lr('Tutup', fdts(sh.closeTs)), ...lrs('Oleh', sh.closedBy), HR,
       lr('Jumlah transaksi', r.n), lr('Modal awal', rp(sh.modalAwal)), lr('Jual tunai', rp(r.tunai)), lr('Jual non-tunai', rp(r.non)),
       lr('Kas masuk tunai', rp(r.masuk)), lr('Kas keluar tunai', '-' + rp(r.keluar)), HR, lr('Seharusnya', rp(sh.expected)), lr('Uang fisik', rp(sh.fisik)), lr('SELISIH', rp(sh.selisih)));
     if (sh.ket) wrap('Catatan: ' + sh.ket).forEach(x => L.push(x));
     return L;
+  }
+  function waClean(s) { return String(s == null ? '' : s).replace(/[*~`]/g, ''); }
+  function waHead() {
+    const c = cfg(), L = ['*' + waClean(c.usaha).toUpperCase() + '*'];
+    if (c.alamat) L.push(waClean(c.alamat));
+    if (c.telp) L.push('WA ' + waClean(c.telp));
+    return L;
+  }
+  function receiptWa(t) {
+    const c = cfg(), L = waHead();
+    L.push('', 'No: ' + t.no, 'Tanggal: ' + fdts(t.ts), 'Kasir: ' + waClean(t.userNama));
+    if (t.pelanggan) L.push('Pelanggan: ' + waClean(t.pelanggan));
+    L.push('', '*Pesanan*');
+    t.items.forEach(i => {
+      L.push(i.qty + 'x ' + waClean(i.nama) + (i.qty > 1 ? ' (@' + rp(i.harga) + ')' : '') + ' — ' + rp(i.qty * i.harga));
+      if (i.catatan) L.push('     _' + waClean(i.catatan) + '_');
+    });
+    L.push('', 'Subtotal: ' + rp(t.subtotal));
+    if (t.diskon) L.push('Diskon: -' + rp(t.diskon));
+    L.push('*Total: ' + rp(t.total) + '*', 'Bayar (' + t.metode + '): ' + rp(t.bayar));
+    if (t.metode === 'Tunai') L.push('Kembali: ' + rp(t.kembali));
+    if (t.status === 'void') L.push('', '*TRANSAKSI DIBATALKAN*');
+    if (c.footer) L.push('', waClean(c.footer));
+    return L.join('\n');
+  }
+  function shiftWa(sh) {
+    const r = sh.ringkas || {}, L = waHead();
+    L.push('', '*Laporan Shift*', 'Buka: ' + fdts(sh.openTs) + ' (' + waClean(sh.userNama) + ')', 'Tutup: ' + fdts(sh.closeTs) + ' (' + waClean(sh.closedBy) + ')', '',
+      'Jumlah transaksi: ' + r.n, 'Modal awal: ' + rp(sh.modalAwal), 'Jual tunai: ' + rp(r.tunai), 'Jual non-tunai: ' + rp(r.non),
+      'Kas masuk tunai: ' + rp(r.masuk), 'Kas keluar tunai: -' + rp(r.keluar), '',
+      'Seharusnya di laci: ' + rp(sh.expected), 'Uang fisik: ' + rp(sh.fisik), '*Selisih: ' + rp(sh.selisih) + '*');
+    if (sh.ket) L.push('', 'Catatan: ' + waClean(sh.ket));
+    return L.join('\n');
   }
   function rcptBox(lines) { return '<div class="rcpt"><img class="rcpt-logo" src="icons/logo.png" alt=""><pre>' + esc(lines.join('\n')) + '</pre></div>'; }
   function printLines(lines) { $('#print-area').innerHTML = rcptBox(lines); setTimeout(() => window.print(), 50); }
@@ -271,9 +309,8 @@
     if (!/^62\d{8,13}$/.test(d)) throw new Error('Nomor WA tidak valid. Contoh: 081234567890');
     return d;
   }
-  function sendWa(lines, phoneRaw) {
+  function sendWa(text, phoneRaw) {
     const phone = waNumber(phoneRaw); // nomor tidak disimpan
-    const text = '```\n' + lines.join('\n') + '\n```';
     if (!navigator.onLine) toast('Tablet sedang offline. Pesan terkirim setelah WhatsApp tersambung internet.');
     window.open('https://wa.me/' + phone + '?text=' + encodeURIComponent(text), '_blank', 'noopener,noreferrer');
   }
@@ -304,9 +341,9 @@
       '<button class="btn block mt" data-act="share-img" data-k="' + kind + '" data-id="' + esc(id) + '">Bagikan sebagai gambar</button></div>';
   }
   async function linesFor(kind, id) {
-    if (kind === 'shift') { const s = S.shift.find(x => x.id === id); if (!s) throw new Error('Shift tidak ditemukan.'); return { lines: shiftLines(s), name: 'Shift-' + dkey(s.openTs) }; }
+    if (kind === 'shift') { const s = S.shift.find(x => x.id === id); if (!s) throw new Error('Shift tidak ditemukan.'); return { lines: shiftLines(s), text: shiftWa(s), name: 'Shift-' + dkey(s.openTs) }; }
     const t = await getOne('trx', id); if (!t) throw new Error('Transaksi tidak ditemukan.');
-    return { lines: receiptLines(t), name: 'Struk-' + t.no };
+    return { lines: receiptLines(t), text: receiptWa(t), name: 'Struk-' + t.no };
   }
 
   /* ---------- modal ---------- */
@@ -1081,7 +1118,7 @@
     'pay-quick'(el) { $('form[data-form="pay"]').bayar.value = el.dataset.v; updatePay(); },
     async 'trx-view'(el) { const t = await getOne('trx', el.dataset.id); if (t) receiptModal(t, false); },
     void(el) { voidModal(el.dataset.id); },
-    async 'wa-send'(el) { const r = await linesFor(el.dataset.k, el.dataset.id); sendWa(r.lines, ($('#wa-no') || {}).value); },
+    async 'wa-send'(el) { const r = await linesFor(el.dataset.k, el.dataset.id); sendWa(r.text, ($('#wa-no') || {}).value); },
     async 'share-img'(el) { const r = await linesFor(el.dataset.k, el.dataset.id); await shareImage(r.lines, r.name); },
     async print(el) { const r = await linesFor(el.dataset.k, el.dataset.id); printLines(r.lines); },
     'kas-new'(el) { if (!openShift() && !isOwner()) { toast('Buka shift dulu.', 'err'); return; } kasModal(el.dataset.j); },
