@@ -1,12 +1,13 @@
 # Renjana Coffee — Kasir Offline
 
-Aplikasi kasir untuk tablet Android. Developed by iartech · v1.4.1
+Aplikasi kasir untuk tablet Android. Developed by iartech · v1.5.0
 
 ## Fitur
 - **Kasir (POS)**: menu per kategori, cari menu, catatan pesanan, diskon Rp/% (kasir dibatasi, di atasnya wajib PIN owner), bayar Tunai/QRIS/Transfer, kembalian otomatis, pesanan tidak hilang walau aplikasi tertutup.
 - **Struk online**: kirim ke WhatsApp pelanggan (nomor tidak disimpan) atau bagikan/simpan sebagai gambar. Tombol cetak bisa dinyalakan di Setelan saat printer sudah ada.
 - **Shift**: buka shift dengan modal laci; tutup shift *buta* untuk kasir (kasir hanya isi uang fisik, selisih hanya dilihat owner).
 - **Stok bahan**: stok terpotong otomatis sesuai resep, stok masuk (harga rata-rata), stok opname, riwayat mutasi, peringatan stok menipis.
+- **Bahan tidak dilacak**: es batu, air, atau bahan yang belum dihitung tetap masuk HPP tanpa memotong stok/memicu peringatan.
 - **Menu & resep**: harga jual, HPP per porsi, margin.
 - **Kas**: kas masuk/keluar; catatan tidak bisa dihapus, hanya dibatalkan dengan alasan (jejak tetap ada). Kasir hanya melihat kas shift berjalan.
 - **Import Excel (.xlsx / .csv)**: masukkan bahan/stok, menu & harga, dan resep sekaligus. Judul kolom dikenali otomatis, ada pratinjau sebelum masuk. Template: `templates/template-import-renjana.xlsx`.
