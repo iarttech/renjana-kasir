@@ -1,0 +1,6 @@
+# Jangan pernah unggah data/backup kafe ke repo publik
+*.json.bak
+renjana-backup-*.json
+RENJANA_*.xlsx
+*.zip
+.DS_Store
