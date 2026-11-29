@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.5.2';
+  const APP_VER = '1.5.3';
   const DB_NAME = 'renjana-kasir', DB_VER = 2;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -327,12 +327,18 @@
     lines.forEach((l, i) => x.fillText(l, px, top + i * lh));
     return new Promise(r => cv.toBlob(r, 'image/png'));
   }
+  // Gambar ditampilkan dulu: tekan-tahan → "Simpan gambar" masuk Galeri di semua browser (termasuk Huawei).
+  let imgShare = null;
   async function shareImage(lines, name) {
     const blob = await linesPng(lines);
     const file = new File([blob], name + '.png', { type: 'image/png' });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: name }); } catch (e) { if (e.name !== 'AbortError') throw e; }
-    } else { download(name + '.png', blob); toast('Gambar struk disimpan ke folder Download.', 'ok'); }
+    const canFile = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+    const dataUrl = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
+    imgShare = { file, blob, name };
+    openModal('<h3>Gambar struk</h3><p class="note">Simpan ke Galeri: <b>tekan dan tahan gambar di bawah</b>, lalu pilih <b>Simpan gambar</b> / <b>Download gambar</b>.</p>' +
+      '<div class="img-prev"><img src="' + dataUrl + '" alt="' + esc(name) + '"></div>' +
+      '<div class="modal-actions">' + (canFile ? '<button class="btn primary" data-act="img-share">Bagikan ke aplikasi lain</button>' : '') +
+      '<button class="btn" data-act="img-dl">Download file</button><button class="btn" data-act="close">Selesai</button></div>');
   }
   function shareBlock(kind, id) {
     return '<div class="share"><label class="lbl">Kirim ke WhatsApp (perlu internet) — nomor tidak disimpan</label><div class="share-row">' +
@@ -1149,6 +1155,11 @@
     backup() { requireOwner(); backupModal(); },
     async 'check-update'() { await checkUpdate(); },
     'reload-app'() { location.reload(); },
+    async 'img-share'() {
+      if (!imgShare) return;
+      try { await navigator.share({ files: [imgShare.file], title: imgShare.name }); } catch (e) { if (e.name !== 'AbortError') throw new Error('Browser ini tidak bisa membagikan gambar. Pakai tekan-tahan gambar → Simpan gambar.'); }
+    },
+    'img-dl'() { if (!imgShare) return; download(imgShare.name + '.png', imgShare.blob); toast('File gambar diunduh ke folder Download.', 'ok'); },
     'import-open'() { requireOwner(); importStartModal(); },
     'user-new'() { requireOwner(); userModal(); },
     'user-pin'(el) { requireOwner(); userModal(el.dataset.id); },

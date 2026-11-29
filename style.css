@@ -247,3 +247,5 @@ a.btn.primary{color:var(--kertas)}
 
 .update-banner{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:98;background:var(--susu);border:2px solid var(--hutan);border-radius:16px;padding:10px 10px 10px 16px;display:flex;gap:14px;align-items:center;box-shadow:0 12px 30px rgba(20,30,20,.25);font-weight:600;max-width:94vw}
 .tbl tr.untracked td{color:var(--abu)}
+.img-prev{max-height:58vh;overflow:auto;text-align:center;background:#fff;border:1px dashed #CFC6B2;border-radius:12px;padding:10px}
+.img-prev img{max-width:100%;height:auto;-webkit-user-select:auto;user-select:auto;-webkit-touch-callout:default;pointer-events:auto}
