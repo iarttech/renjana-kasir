@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.5.3';
+  const APP_VER = '1.6.0';
   const DB_NAME = 'renjana-kasir', DB_VER = 2;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -537,7 +537,7 @@
     if (!cart.length) throw new Error('Keranjang kosong.');
     if (!discAllowed()) throw new Error('Diskon melebihi batas kasir. Minta PIN owner di tombol Diskon.');
     const now = Date.now(), t = calc(), nn = nextNo(now);
-    const items = cart.map(c => { const m = S.menu.find(x => x.id === c.menuId); return { menuId: c.menuId, nama: c.nama, harga: c.harga, qty: c.qty, catatan: c.catatan || '', hpp: Math.round(menuHpp(m)) }; });
+    const items = cart.map(c => { const m = S.menu.find(x => x.id === c.menuId); return { menuId: c.menuId, nama: c.nama, kategori: (m && m.kategori) || 'Lainnya', harga: c.harga, qty: c.qty, catatan: c.catatan || '', hpp: Math.round(menuHpp(m)) }; });
     const usage = {};
     items.forEach(it => { const m = S.menu.find(x => x.id === it.menuId); ((m && m.resep) || []).forEach(r => { usage[r.bahanId] = (usage[r.bahanId] || 0) + r.qty * it.qty; }); });
     const trx = {
@@ -744,32 +744,85 @@
   }
 
   /* ---------- LAPORAN ---------- */
+  function isAddon(kat) { return /^(tambahan|add.?on|extra|topping)$/i.test(String(kat || '').trim()); }
+  function katOf(i) { if (i.kategori) return i.kategori; const m = S.menu.find(x => x.id === i.menuId); return m ? (m.kategori || 'Lainnya') : 'Lainnya'; }
+  function pct(a, b) { return b ? Math.round(a / b * 100) + '%' : '-'; }
+  // Ringkasan penjualan per cup/menu dari daftar transaksi
+  function salesBreakdown(ok) {
+    const byMenu = {}, byDay = {}, byHour = {};
+    ok.forEach(t => {
+      const d = dkey(t.ts), h = new Date(t.ts).getHours();
+      const D = byDay[d] || (byDay[d] = { trx: 0, cup: 0, omzet: 0, hpp: 0 });
+      const H = byHour[h] || (byHour[h] = { trx: 0, cup: 0, omzet: 0 });
+      D.trx++; H.trx++; D.omzet += num(t.total); D.hpp += num(t.hpp); H.omzet += num(t.total);
+      t.items.forEach(i => {
+        const kat = katOf(i), q = num(i.qty);
+        const o = byMenu[i.nama] || (byMenu[i.nama] = { nama: i.nama, kat, q: 0, v: 0, h: 0 });
+        o.q += q; o.v += q * num(i.harga); o.h += q * num(i.hpp);
+        if (!isAddon(kat)) { D.cup += q; H.cup += q; }
+      });
+    });
+    const rows = Object.values(byMenu), cups = rows.filter(r => !isAddon(r.kat)), adds = rows.filter(r => isAddon(r.kat));
+    return { rows, byDay, byHour, cupQty: sum(cups, 'q'), cupOmzet: sum(cups, 'v'), cupHpp: sum(cups, 'h'), addQty: sum(adds, 'q'), addOmzet: sum(adds, 'v') };
+  }
   async function pageLaporan() {
     const ok = (await byRange('trx', rFrom, rTo)).filter(okTrx);
     const kas = (await byRange('kas', rFrom, rTo)).filter(okKas), kel = kas.filter(k => k.jenis === 'keluar');
     const opn = sum((await byRange('mutasi', rFrom, rTo)).filter(m => m.jenis === 'opname'), 'nilai');
     const omzet = sum(ok, 'total'), hpp = sum(ok, 'hpp'), diskon = sum(ok, 'diskon'), opex = sum(kel.filter(k => NON_OPEX.indexOf(k.kategori) < 0), 'jumlah');
-    const kotor = omzet - hpp, bersih = kotor - opex + opn;
+    const kotor = omzet - hpp, bersih = kotor - opex + opn, B = salesBreakdown(ok);
     const byMet = {}; ok.forEach(t => { byMet[t.metode] = byMet[t.metode] || { n: 0, v: 0 }; byMet[t.metode].n++; byMet[t.metode].v += t.total; });
-    const byMenu = {}; ok.forEach(t => t.items.forEach(i => { byMenu[i.nama] = byMenu[i.nama] || { q: 0, v: 0 }; byMenu[i.nama].q += i.qty; byMenu[i.nama].v += i.qty * i.harga; }));
-    const top = Object.entries(byMenu).sort((x, y) => y[1].q - x[1].q).slice(0, 15);
     const byKat = {}; kel.forEach(k => { byKat[k.kategori] = (byKat[k.kategori] || 0) + k.jumlah; });
     const [a, b] = rangeTs(rFrom, rTo), shifts = S.shift.filter(s => s.openTs >= a && s.openTs <= b).sort((x, y) => y.openTs - x.openTs);
     const P = [['today', 'Hari ini'], ['7', '7 hari'], ['month', 'Bulan ini'], ['lastmonth', 'Bulan lalu']];
+    const cupAvg = B.cupQty ? B.cupOmzet / B.cupQty : 0, cupHppAvg = B.cupQty ? B.cupHpp / B.cupQty : 0;
+
+    // --- per menu, dikelompokkan per kategori (menu yang belum laku ikut tampil)
+    const cats = catOrder(); B.rows.forEach(r => { if (cats.indexOf(r.kat) < 0) cats.push(r.kat); });
+    const katSum = [];
+    let menuRows = '';
+    cats.forEach(c => {
+      const sold = B.rows.filter(r => r.kat === c).sort((x, y) => y.q - x.q || y.v - x.v);
+      const zero = activeMenus().filter(m => (m.kategori || 'Lainnya') === c && !B.rows.some(r => r.nama === m.nama));
+      if (!sold.length && !zero.length) return;
+      const q = sum(sold, 'q'), v = sum(sold, 'v'), h = sum(sold, 'h');
+      katSum.push({ c, q, v, h });
+      menuRows += '<tr class="grp"><td colspan="2"><b>' + esc(c) + '</b></td><td class="num"><b>' + q + '</b></td><td></td><td class="num"><b>' + rp(v) + '</b></td><td class="num">' + rp(h) + '</td><td class="num"><b>' + rp(v - h) + '</b></td><td class="num">' + pct(v - h, v) + '</td></tr>' +
+        sold.map((r, i) => '<tr><td class="num muted">' + (i + 1) + '.</td><td>' + esc(r.nama) + '</td><td class="num"><b>' + r.q + '</b></td><td class="num">' + rp(r.q ? r.v / r.q : 0) + '</td><td class="num">' + rp(r.v) + '</td><td class="num muted">' + rp(r.h) + '</td><td class="num">' + rp(r.v - r.h) + '</td><td class="num">' + pct(r.v - r.h, r.v) + '</td></tr>').join('') +
+        zero.map(m => '<tr class="zero"><td></td><td>' + esc(m.nama) + '</td><td class="num">0</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="num"><span class="badge gray">Belum laku</span></td></tr>').join('');
+    });
+    const katTotal = katSum.reduce((x, k) => x + k.q, 0) || 1;
+
+    // --- per jam
+    const hours = Object.keys(B.byHour).map(Number).sort((x, y) => x - y), maxCup = Math.max(1, ...hours.map(h => B.byHour[h].cup));
+    const peak = hours.slice().sort((x, y) => B.byHour[y].cup - B.byHour[x].cup)[0];
+    // --- per hari
+    const days = Object.keys(B.byDay).sort();
+
     return backupBanner() + '<header class="ph"><h2 class="script">Laporan</h2>' + P.map(p => '<button class="chip" data-act="r-preset" data-p="' + p[0] + '">' + p[1] + '</button>').join('') +
       '<input type="date" class="inp auto" value="' + rFrom + '" data-change="r-from"><span>s/d</span><input type="date" class="inp auto" value="' + rTo + '" data-change="r-to"></header>' +
-      '<div class="stats">' + stat('Penjualan bersih', rp(omzet)) + stat('Jumlah transaksi', ok.length) + stat('Rata-rata / transaksi', rp(ok.length ? omzet / ok.length : 0)) + stat('Total diskon', rp(diskon)) + '</div>' +
+      '<div class="stats">' + stat('Penjualan bersih', rp(omzet)) + stat('Jumlah transaksi', ok.length) + stat('Cup terjual', B.cupQty + (B.addQty ? ' <small class="muted">+ ' + B.addQty + ' tambahan</small>' : '')) + stat('Rata-rata / transaksi', rp(ok.length ? omzet / ok.length : 0)) + '</div>' +
+      '<div class="stats">' + stat('Harga rata-rata / cup', rp(cupAvg)) + stat('Modal rata-rata / cup', rp(cupHppAvg)) + stat('Untung kotor rata-rata / cup', rp(cupAvg - cupHppAvg), 'ok') + stat('Cup per transaksi', ok.length ? (Math.round(B.cupQty / ok.length * 10) / 10).toLocaleString('id-ID') : '-') + '</div>' +
       '<div class="card"><h3>Laba Rugi (perkiraan)</h3><table class="tbl compact"><tr><td>Penjualan bersih</td><td class="num">' + rp(omzet) + '</td></tr><tr><td>HPP (modal bahan terjual)</td><td class="num">-' + rp(hpp) + '</td></tr>' +
       '<tr class="b"><td>Laba kotor</td><td class="num">' + rp(kotor) + '</td></tr><tr><td>Biaya operasional (gaji, listrik, sewa, gas, dll)</td><td class="num">-' + rp(opex) + '</td></tr>' +
       '<tr><td>Selisih stok opname</td><td class="num">' + rp(opn) + '</td></tr><tr class="b big"><td>Laba bersih</td><td class="num ' + (bersih >= 0 ? 'ok-text' : 'red-text') + '">' + rp(bersih) + '</td></tr></table>' +
       '<p class="muted small pad-x">"Belanja Bahan" tidak dihitung lagi sebagai biaya karena sudah masuk lewat HPP. "Prive / Ambil Owner" juga bukan biaya.</p></div>' +
-      '<div class="two-col"><div class="card"><h3>Menu Terlaris</h3><table class="tbl"><thead><tr><th>Menu</th><th class="num">Terjual</th><th class="num">Omzet</th></tr></thead><tbody>' +
-      (top.map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + v.q + '</td><td class="num">' + rp(v.v) + '</td></tr>').join('') || '<tr><td colspan="3" class="muted center">-</td></tr>') + '</tbody></table></div>' +
-      '<div><div class="card"><h3>Metode Bayar</h3><table class="tbl"><tbody>' + (Object.entries(byMet).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + v.n + ' trx</td><td class="num">' + rp(v.v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div>' +
-      '<div class="card"><h3>Pengeluaran per Kategori</h3><table class="tbl"><tbody>' + (Object.entries(byKat).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + rp(v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div></div></div>' +
+      '<div class="card"><h3>Penjualan per Menu</h3><table class="tbl"><thead><tr><th class="num">#</th><th>Menu</th><th class="num">Terjual</th><th class="num">Harga rata-rata</th><th class="num">Omzet</th><th class="num">Modal</th><th class="num">Untung kotor</th><th class="num">Margin</th></tr></thead><tbody>' +
+      (menuRows || '<tr><td colspan="8" class="muted center pad">Belum ada penjualan di periode ini.</td></tr>') + '</tbody></table>' +
+      '<p class="muted small pad-x">Omzet per menu dihitung sebelum diskon (total diskon periode ini: ' + rp(diskon) + '). "Cup" tidak termasuk menu kategori Tambahan.</p></div>' +
+      '<div class="two-col"><div class="card"><h3>Per Kategori</h3><table class="tbl"><thead><tr><th>Kategori</th><th class="num">Terjual</th><th class="num">Porsi</th><th class="num">Omzet</th><th class="num">Untung kotor</th></tr></thead><tbody>' +
+      (katSum.filter(k => k.q).map(k => '<tr><td>' + esc(k.c) + '</td><td class="num"><b>' + k.q + '</b></td><td class="num">' + pct(k.q, katTotal) + '</td><td class="num">' + rp(k.v) + '</td><td class="num">' + rp(k.v - k.h) + '</td></tr>').join('') || '<tr><td colspan="5" class="muted center">-</td></tr>') + '</tbody></table></div>' +
+      '<div class="card"><h3>Jam Ramai</h3>' + (hours.length ? '<p class="muted small pad-x">Paling ramai: <b>' + pad(peak) + '.00–' + pad(peak) + '.59</b> (' + B.byHour[peak].cup + ' cup)</p>' : '') + '<table class="tbl compact"><tbody>' +
+      (hours.map(h => '<tr><td class="nowrap">' + pad(h) + '.00</td><td class="bar-cell"><progress max="' + maxCup + '" value="' + B.byHour[h].cup + '"></progress></td><td class="num"><b>' + B.byHour[h].cup + '</b> cup</td><td class="num muted">' + B.byHour[h].trx + ' trx</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div></div>' +
+      (days.length > 1 ? '<div class="card"><h3>Per Hari</h3><table class="tbl"><thead><tr><th>Tanggal</th><th class="num">Transaksi</th><th class="num">Cup</th><th class="num">Penjualan</th><th class="num">Modal</th><th class="num">Untung kotor</th></tr></thead><tbody>' +
+        days.map(d => { const x = B.byDay[d]; return '<tr><td>' + esc(new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })) + '</td><td class="num">' + x.trx + '</td><td class="num"><b>' + x.cup + '</b></td><td class="num">' + rp(x.omzet) + '</td><td class="num muted">' + rp(x.hpp) + '</td><td class="num">' + rp(x.omzet - x.hpp) + '</td></tr>'; }).join('') +
+        '<tr class="grp"><td><b>Total</b></td><td class="num"><b>' + ok.length + '</b></td><td class="num"><b>' + B.cupQty + '</b></td><td class="num"><b>' + rp(omzet) + '</b></td><td class="num">' + rp(hpp) + '</td><td class="num"><b>' + rp(kotor) + '</b></td></tr></tbody></table>' +
+        '<p class="muted small pad-x">Rata-rata ' + (Math.round(B.cupQty / days.length * 10) / 10).toLocaleString('id-ID') + ' cup per hari buka.</p></div>' : '') +
+      '<div class="two-col"><div class="card"><h3>Metode Bayar</h3><table class="tbl"><tbody>' + (Object.entries(byMet).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + v.n + ' trx</td><td class="num">' + rp(v.v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div>' +
+      '<div class="card"><h3>Pengeluaran per Kategori</h3><table class="tbl"><tbody>' + (Object.entries(byKat).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + rp(v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div></div>' +
       '<div class="card"><h3>Riwayat Shift</h3><table class="tbl"><thead><tr><th>Buka</th><th>Tutup</th><th>Kasir</th><th class="num">Seharusnya</th><th class="num">Fisik</th><th class="num">Selisih</th><th></th></tr></thead><tbody>' +
       (shifts.map(s => '<tr><td>' + esc(fdt(s.openTs)) + '</td><td>' + (s.closeTs ? esc(fdt(s.closeTs)) : '<span class="badge green">Masih buka</span>') + '</td><td>' + esc(s.userNama) + '</td><td class="num">' + (s.closeTs ? rp(s.expected) : '-') + '</td><td class="num">' + (s.closeTs ? rp(s.fisik) : '-') + '</td><td class="num ' + (s.selisih < 0 ? 'red-text' : '') + '">' + (s.closeTs ? rp(s.selisih) : '-') + '</td><td>' + (s.closeTs ? '<button class="link" data-act="shift-view" data-id="' + esc(s.id) + '">Lihat</button>' : '') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted center">-</td></tr>') + '</tbody></table></div>' +
-      '<div class="ph"><span class="muted">Unduh data periode ini (CSV, bisa dibuka di Excel):</span><button class="btn" data-act="csv" data-k="trx">Transaksi</button><button class="btn" data-act="csv" data-k="item">Item terjual</button><button class="btn" data-act="csv" data-k="kas">Kas</button></div>';
+      '<div class="ph"><span class="muted">Unduh data periode ini (CSV, bisa dibuka di Excel):</span><button class="btn" data-act="csv" data-k="menu">Per menu</button><button class="btn" data-act="csv" data-k="trx">Transaksi</button><button class="btn" data-act="csv" data-k="item">Item terjual</button><button class="btn" data-act="csv" data-k="kas">Kas</button></div>';
   }
   function preset(p) {
     const t = new Date(), k = todayKey();
@@ -786,12 +839,16 @@
   }
   async function exportCsv(kind) {
     let rows;
-    if (kind === 'trx') {
+    if (kind === 'menu') {
+      const B = salesBreakdown((await byRange('trx', rFrom, rTo)).filter(okTrx));
+      rows = [['Kategori', 'Menu', 'Terjual (cup/porsi)', 'Harga rata-rata', 'Omzet', 'Modal (HPP)', 'Untung kotor', 'Margin %']];
+      B.rows.sort((x, y) => String(x.kat).localeCompare(String(y.kat)) || y.q - x.q).forEach(r => rows.push([r.kat, r.nama, r.q, Math.round(r.q ? r.v / r.q : 0), Math.round(r.v), Math.round(r.h), Math.round(r.v - r.h), r.v ? Math.round((r.v - r.h) / r.v * 100) : 0]));
+    } else if (kind === 'trx') {
       rows = [['No', 'Waktu', 'Status', 'Pelanggan', 'Kasir', 'Metode', 'Subtotal', 'Diskon', 'Diskon oleh', 'Total', 'HPP', 'Item']];
       (await byRange('trx', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(t => rows.push([t.no, fdt(t.ts), t.status === 'ok' ? 'OK' : 'BATAL', t.pelanggan, t.userNama, t.metode, t.subtotal, t.diskon, t.diskonOleh || '', t.total, t.hpp, t.items.map(i => i.qty + 'x ' + i.nama).join(', ')]));
     } else if (kind === 'item') {
-      rows = [['No Trx', 'Waktu', 'Menu', 'Qty', 'Harga', 'Jumlah', 'HPP/porsi', 'Catatan']];
-      (await byRange('trx', rFrom, rTo)).filter(okTrx).sort((x, y) => x.ts - y.ts).forEach(t => t.items.forEach(i => rows.push([t.no, fdt(t.ts), i.nama, i.qty, i.harga, i.qty * i.harga, i.hpp, i.catatan])));
+      rows = [['No Trx', 'Waktu', 'Kategori', 'Menu', 'Qty', 'Harga', 'Jumlah', 'HPP/porsi', 'Catatan']];
+      (await byRange('trx', rFrom, rTo)).filter(okTrx).sort((x, y) => x.ts - y.ts).forEach(t => t.items.forEach(i => rows.push([t.no, fdt(t.ts), katOf(i), i.nama, i.qty, i.harga, i.qty * i.harga, i.hpp, i.catatan])));
     } else {
       rows = [['Waktu', 'Status', 'Jenis', 'Kategori', 'Keterangan', 'Sumber', 'Oleh', 'Jumlah']];
       (await byRange('kas', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(k => rows.push([fdt(k.ts), okKas(k) ? 'OK' : 'BATAL', k.jenis, k.kategori, k.ket, k.metode, k.userNama, k.jenis === 'keluar' ? -k.jumlah : k.jumlah]));

@@ -249,3 +249,11 @@ a.btn.primary{color:var(--kertas)}
 .tbl tr.untracked td{color:var(--abu)}
 .img-prev{max-height:58vh;overflow:auto;text-align:center;background:#fff;border:1px dashed #CFC6B2;border-radius:12px;padding:10px}
 .img-prev img{max-width:100%;height:auto;-webkit-user-select:auto;user-select:auto;-webkit-touch-callout:default;pointer-events:auto}
+.tbl tr.grp td{background:#F3EFE4;border-top:1.5px solid var(--garis)}
+.tbl tr.zero td{color:#A9A496}
+.bar-cell{width:55%}
+progress{width:100%;height:12px;-webkit-appearance:none;appearance:none;border:0;border-radius:6px;background:#ECE6D7;overflow:hidden;vertical-align:middle}
+progress::-webkit-progress-bar{background:#ECE6D7;border-radius:6px}
+progress::-webkit-progress-value{background:var(--daun);border-radius:6px}
+progress::-moz-progress-bar{background:var(--daun);border-radius:6px}
+.stat .v small{font-size:13px;font-weight:600}
