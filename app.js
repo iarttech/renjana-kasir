@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.5.0';
+  const APP_VER = '1.5.1';
   const DB_NAME = 'renjana-kasir', DB_VER = 2;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -361,7 +361,7 @@
       '<label class="lbl">Nama owner</label><input class="inp" name="owner" required maxlength="40">' +
       '<div class="grid2"><div><label class="lbl">PIN owner (6 angka)</label><input class="inp" name="pin" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></div>' +
       '<div><label class="lbl">Ulangi PIN</label><input class="inp" name="pin2" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></div></div>' +
-      '<label class="check"><input type="checkbox" name="contoh" checked> Isi dengan contoh menu & bahan (bisa diubah/dihapus nanti)</label>' +
+      '<label class="check"><input type="checkbox" name="contoh"> Isi dengan contoh menu (hanya untuk latihan, jangan dicentang kalau mau import data asli)</label>' +
       '<button class="btn primary lg block mt">Mulai</button><p class="muted center small">Developed by iartech · v' + APP_VER + '</p></form></div>';
   }
   function seedOps() {
