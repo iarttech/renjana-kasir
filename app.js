@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.6.0';
+  const APP_VER = '1.6.1';
   const DB_NAME = 'renjana-kasir', DB_VER = 2;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -18,7 +18,7 @@
     ['menu', 'Menu', 'list', 'owner'], ['laporan', 'Laporan', 'chart', 'owner'], ['setelan', 'Setelan', 'sliders', 'owner'],
   ];
   const NUM_KEYS = ['ts', 'stok', 'min', 'harga', 'qty', 'subtotal', 'diskon', 'total', 'hpp', 'bayar', 'kembali', 'jumlah', 'nilai', 'modalAwal', 'openTs', 'closeTs',
-    'expected', 'fisik', 'selisih', 'n', 'tunai', 'non', 'masuk', 'keluar', 'fails', 'until', 'setAt', 'voidTs', 'batalTs', 'maxDiskon', 'val', 'approvedPct', 'urut'];
+    'expected', 'fisik', 'selisih', 'prevHarga', 'n', 'tunai', 'non', 'masuk', 'keluar', 'fails', 'until', 'setAt', 'voidTs', 'batalTs', 'maxDiskon', 'val', 'approvedPct', 'urut'];
 
   const ICONS = {
     cup: '<path d="M5 9h11v4.5A5.5 5.5 0 0 1 10.5 19h0A5.5 5.5 0 0 1 5 13.5z"/><path d="M16 10.5h1.2a2.6 2.6 0 0 1 0 5.2H15.6"/><path d="M8.5 3.5c0 1.6 1.2 1.6 1.2 3.2M12 3.5c0 1.6 1.2 1.6 1.2 3.2"/><path d="M4 21.5h14"/>',
@@ -694,11 +694,14 @@
   }
   async function mutasiModal(id) {
     const b = bahanById(id); if (!b) return;
-    const J = { jual: 'Terjual', masuk: 'Masuk', opname: 'Opname', void: 'Batal trx', awal: 'Stok awal' };
+    const J = { jual: 'Terjual', masuk: 'Masuk', opname: 'Opname', void: 'Batal trx', awal: 'Stok awal', koreksi: 'Koreksi', import: 'Import' };
     const list = (await byKey('mutasi', 'bahanId', id)).sort((x, y) => y.ts - x.ts).slice(0, 200);
     openModal('<h3>Riwayat: ' + esc(b.nama) + '</h3><p class="muted">Stok sekarang: <b>' + fq(b.stok) + ' ' + esc(b.satuan) + '</b> · 200 catatan terakhir</p>' +
-      '<div class="card flat"><table class="tbl"><thead><tr><th>Waktu</th><th>Jenis</th><th class="num">Jumlah</th><th>Ket</th><th>Oleh</th></tr></thead><tbody>' +
-      (list.map(m => '<tr><td>' + esc(fdt(m.ts)) + '</td><td>' + esc(J[m.jenis] || m.jenis) + '</td><td class="num' + (m.qty < 0 ? ' red-text' : ' ok-text') + '">' + (m.qty > 0 ? '+' : '') + fq(m.qty) + '</td><td>' + esc(m.ket) + '</td><td>' + esc(m.userNama) + '</td></tr>').join('') || '<tr><td colspan="5" class="muted center pad">Belum ada riwayat.</td></tr>') +
+      '<div class="card flat"><table class="tbl"><thead><tr><th>Waktu</th><th>Jenis</th><th class="num">Jumlah</th><th>Ket</th><th>Oleh</th><th></th></tr></thead><tbody>' +
+      (list.map(m => { const bt = m.status === 'batal';
+        return '<tr' + (bt ? ' class="void"' : '') + '><td>' + esc(fdt(m.ts)) + '</td><td>' + esc(J[m.jenis] || m.jenis) + '</td><td class="num' + (m.qty < 0 ? ' red-text' : ' ok-text') + '">' + (m.qty > 0 ? '+' : '') + fq(m.qty) + '</td><td>' + esc(m.ket) +
+          (bt ? '<br><small class="err-text">Dibatalkan ' + esc(m.batalBy) + ': ' + esc(m.batalReason) + '</small>' : '') + '</td><td>' + esc(m.userNama) + '</td><td>' +
+          (m.jenis === 'masuk' && !bt && isOwner() ? '<button class="link danger" data-act="mutasi-batal" data-id="' + esc(m.id) + '">Batalkan</button>' : '') + '</td></tr>'; }).join('') || '<tr><td colspan="6" class="muted center pad">Belum ada riwayat.</td></tr>') +
       '</tbody></table></div><div class="modal-actions"><button class="btn primary" data-act="close">Tutup</button></div>', true);
   }
 
@@ -1202,6 +1205,19 @@
     'stok-in'(el) { requireOwner(); stokInModal(el.dataset.id); },
     opname() { requireOwner(); opnameModal(); },
     async mutasi(el) { requireOwner(); await mutasiModal(el.dataset.id); },
+    async 'mutasi-batal'(el) {
+      requireOwner();
+      const m = await getOne('mutasi', el.dataset.id), b = m && bahanById(m.bahanId);
+      if (!m || !b || m.jenis !== 'masuk' || m.status === 'batal') return;
+      const sisa = r3(b.stok - m.qty);
+      openModal('<form data-form="mutasi-batal"><h3>Batalkan Stok Masuk</h3><input type="hidden" name="id" value="' + esc(m.id) + '">' +
+        '<table class="tbl compact"><tr><td>Bahan</td><td class="num"><b>' + esc(b.nama) + '</b></td></tr><tr><td>Jumlah yang dibatalkan</td><td class="num red-text">-' + fq(m.qty) + ' ' + esc(b.satuan) + '</td></tr>' +
+        '<tr><td>Stok sekarang → setelah dibatalkan</td><td class="num">' + fq(b.stok) + ' → <b>' + fq(sisa) + '</b> ' + esc(b.satuan) + '</td></tr>' + (m.nilai ? '<tr><td>Catatan kas belanja ' + rp(m.nilai) + '</td><td class="num">ikut dibatalkan</td></tr>' : '') + '</table>' +
+        (sisa < 0 ? '<p class="err-text small">Stok jadi minus karena sebagian sudah terpakai. Setelah ini lakukan Stok opname untuk bahan ini.</p>' : '') +
+        '<p class="note">Pakai ini kalau Stok masuk salah ketik. Setelah dibatalkan, masukkan lagi lewat <b>Stok masuk</b> dengan angka yang benar. Catatan lama tetap terlihat (dicoret) sebagai jejak.</p>' +
+        '<label class="lbl">Alasan</label><input class="inp" name="alasan" required maxlength="100" autofocus placeholder="cth: salah ketik 50000, seharusnya 5000">' +
+        '<div class="modal-actions"><button type="button" class="btn" data-act="mutasi" data-id="' + esc(b.id) + '">Kembali</button><button class="btn danger">Batalkan stok masuk</button></div></form>');
+    },
     'menu-new'() { requireOwner(); menuModal(); },
     'menu-edit'(el) { requireOwner(); menuModal(el.dataset.id); },
     async 'menu-del'(el) { requireOwner(); const m = S.menu.find(x => x.id === el.dataset.id); if (m && confirm('Hapus menu "' + m.nama + '"? Riwayat transaksi tetap aman.')) { await commit([['menu', m, true]]); closeModal(); renderMain(); } },
@@ -1326,11 +1342,32 @@
       const qty = num(fd.get('qty')), total = Math.max(0, Math.round(num(fd.get('total'))));
       if (qty <= 0) throw new Error('Jumlah masuk harus lebih dari 0.');
       const lama = Math.max(0, num(b.stok)), harga = total > 0 ? (lama * num(b.harga) + total) / (lama + qty) : num(b.harga);
-      const now = Date.now(), ket = str(fd.get('ket'), 80), sh = openShift();
+      const now = Date.now(), ket = str(fd.get('ket'), 80), sh = openShift(), kasId = fd.get('catatKas') && total > 0 ? uid() : undefined;
       const ops = [['bahan', Object.assign({}, b, { stok: r3(b.stok + qty), harga: Math.round(harga * 100) / 100 })],
-        ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'masuk', qty: r3(qty), nilai: total, ref: 'masuk', ket: ket || 'Pembelian', userNama: session.nama }]];
-      if (fd.get('catatKas') && total > 0) ops.push(['kas', { id: uid(), ts: now, jenis: 'keluar', kategori: 'Belanja Bahan', jumlah: total, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: b.nama + ' ' + fq(qty) + ' ' + b.satuan + (ket ? ' · ' + ket : ''), userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]);
+        ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'masuk', qty: r3(qty), nilai: total, prevHarga: num(b.harga), kasId, ref: 'masuk', ket: ket || 'Pembelian', userNama: session.nama }]];
+      if (kasId) ops.push(['kas', { id: kasId, ts: now, jenis: 'keluar', kategori: 'Belanja Bahan', jumlah: total, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: b.nama + ' ' + fq(qty) + ' ' + b.satuan + (ket ? ' · ' + ket : ''), userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]);
       await commit(ops); closeModal(); renderMain(); toast('Stok ' + b.nama + ' bertambah ' + fq(qty) + ' ' + b.satuan, 'ok');
+    },
+    async 'mutasi-batal'(f, fd) {
+      requireOwner();
+      const m = await getOne('mutasi', fd.get('id')), alasan = str(fd.get('alasan'));
+      if (!m || m.jenis !== 'masuk' || m.status === 'batal') throw new Error('Catatan stok masuk tidak ditemukan / sudah dibatalkan.');
+      if (!alasan) throw new Error('Isi alasan pembatalan.');
+      const b = bahanById(m.bahanId); if (!b) throw new Error('Bahan sudah dihapus.');
+      const now = Date.now(), newStok = r3(b.stok - m.qty);
+      // kembalikan harga per satuan seperti sebelum stok masuk ini
+      let harga = num(b.harga);
+      if (m.prevHarga != null) harga = num(m.prevHarga);
+      else if (newStok > 0 && num(m.nilai) > 0) harga = Math.max(0, (Math.max(0, num(b.stok)) * num(b.harga) - num(m.nilai)) / newStok);
+      const ops = [['bahan', Object.assign({}, b, { stok: newStok, harga: Math.round(harga * 100) / 100 })],
+        ['mutasi', Object.assign({}, m, { status: 'batal', batalTs: now, batalBy: session.nama, batalReason: alasan })],
+        ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'koreksi', qty: -m.qty, nilai: -num(m.nilai), ref: 'batal:' + m.id, ket: 'Batal stok masuk: ' + alasan, userNama: session.nama }]];
+      // batalkan juga catatan kas belanjanya
+      let k = m.kasId ? await getOne('kas', m.kasId) : null;
+      if (!k && num(m.nilai) > 0) k = (await idbAll('kas', 'ts', IDBKeyRange.only(m.ts))).find(x => x.kategori === 'Belanja Bahan' && num(x.jumlah) === num(m.nilai));
+      if (k && k.status !== 'batal') ops.push(['kas', Object.assign({}, k, { status: 'batal', batalTs: now, batalBy: session.nama, batalReason: 'Stok masuk dibatalkan: ' + alasan })]);
+      await commit(ops); renderMain(); await mutasiModal(b.id);
+      toast('Stok masuk dibatalkan. Stok ' + b.nama + ' sekarang ' + fq(newStok) + ' ' + b.satuan + '.', 'ok');
     },
     async opname(f, fd) {
       requireOwner();
