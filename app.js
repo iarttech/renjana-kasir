@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.6.1';
+  const APP_VER = '1.6.2';
   const DB_NAME = 'renjana-kasir', DB_VER = 2;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -458,7 +458,7 @@
 
   /* ---------- KASIR ---------- */
   function menuSorted() { return S.menu.slice().sort((a, b) => (num(a.urut) || 1e9) - (num(b.urut) || 1e9) || byName(a, b)); }
-  function catOrder() { const out = []; menuSorted().forEach(m => { const k = m.kategori || 'Lainnya'; if (out.indexOf(k) < 0) out.push(k); }); return out; }
+  function catOrder() { const out = []; menuSorted().forEach(m => { const k = m.kategori || 'Lainnya'; if (out.indexOf(k) < 0) out.push(k); }); return out.filter(k => !isAddon(k)).concat(out.filter(k => isAddon(k))); }
   function activeMenus() { return menuSorted().filter(m => m.aktif !== false); }
   const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
   function pageKasir() {
@@ -1033,6 +1033,7 @@
     return Number(s);
   }
   const SYN = {
+    urut: ['urutan', 'no', 'nomor', 'no urut'],
     nama_menu: ['nama menu', 'menu', 'nama produk', 'produk', 'item', 'nama item', 'nama minuman', 'minuman'],
     nama_bahan: ['nama bahan', 'bahan', 'bahan baku', 'nama bahan baku', 'nama barang', 'barang'],
     nama: ['nama'],
@@ -1051,7 +1052,7 @@
       const h = (rows[r] || []).map(normH), f = k => { for (const x of SYN[k]) { const i = h.indexOf(x); if (i >= 0) return i; } return -1; };
       if (type === 'resep') { const c = { menu: f('nama_menu'), bahan: f('nama_bahan'), qty: f('qty') }; if (c.menu >= 0 && c.bahan >= 0 && c.qty >= 0) return { hr: r, c, h: rows[r] }; }
       if (type === 'bahan') { const n = f('nama_bahan') >= 0 ? f('nama_bahan') : f('nama'); const c = { nama: n, satuan: f('satuan'), stok: f('stok'), min: f('min'), harga: f('harga_bahan'), lacak: f('lacak') }; if (c.nama >= 0 && c.satuan >= 0) return { hr: r, c, h: rows[r] }; }
-      if (type === 'menu') { const n = f('nama_menu') >= 0 ? f('nama_menu') : f('nama'); const c = { nama: n, kat: f('kategori'), harga: f('harga_jual') }; if (c.nama >= 0 && c.harga >= 0) return { hr: r, c, h: rows[r] }; }
+      if (type === 'menu') { const n = f('nama_menu') >= 0 ? f('nama_menu') : f('nama'); const c = { nama: n, kat: f('kategori'), harga: f('harga_jual'), urut: f('urut') }; if (c.nama >= 0 && c.harga >= 0) return { hr: r, c, h: rows[r] }; }
     }
     return null;
   }
@@ -1061,7 +1062,7 @@
     const bMap = new Map(S.bahan.map(b => [b.nama.toLowerCase(), Object.assign({}, b)]));
     const mMap = new Map(S.menu.map(m => [m.nama.toLowerCase(), Object.assign({}, m, { resep: (m.resep || []).slice() })]));
     const tB = new Set(), tM = new Set(), order = { bahan: 0, menu: 1, resep: 2 };
-    const LBL = { lacak: 'Lacak stok', nama: 'Nama', satuan: 'Satuan', stok: 'Stok', min: 'Minimum', harga: 'Harga', kat: 'Kategori', menu: 'Menu', bahan: 'Bahan', qty: 'Jumlah' };
+    const LBL = { urut: 'Urutan', lacak: 'Lacak stok', nama: 'Nama', satuan: 'Satuan', stok: 'Stok', min: 'Minimum', harga: 'Harga', kat: 'Kategori', menu: 'Menu', bahan: 'Bahan', qty: 'Jumlah' };
     imp.sheets.filter(s => s.type !== 'skip').sort((a, b) => order[a.type] - order[b.type]).forEach(sh => {
       const res = { name: sh.name, baru: 0, ubah: 0, lewat: 0, err: [], cols: '' };
       sumr.push(res);
@@ -1089,14 +1090,16 @@
         }
         tB.add(key);
       });
+      let nextUrut = Array.from(mMap.values()).reduce((x, m) => Math.max(x, num(m.urut)), 0);
       if (sh.type === 'menu') rows.forEach((row, i) => {
         const nama = str(get(row, c.nama), 60); if (!nama) return;
         const harga = Math.round(parseNum(get(row, c.harga)));
         if (!(harga > 0)) return bad(i, '"' + nama + '" harga tidak valid');
         const kat = str(get(row, c.kat), 30), key = nama.toLowerCase();
         let m = mMap.get(key);
-        if (m) { res.ubah++; m.harga = harga; if (kat) m.kategori = kat; m.urut = i + 1; }
-        else { res.baru++; m = { id: uid(), nama, kategori: kat || 'Lainnya', harga, urut: i + 1, aktif: true, resep: [], ts: now }; mMap.set(key, m); }
+        const u = Math.round(parseNum(get(row, c.urut)));
+        if (m) { res.ubah++; m.harga = harga; if (kat) m.kategori = kat; if (u > 0) m.urut = u; }
+        else { res.baru++; m = { id: uid(), nama, kategori: kat || 'Lainnya', harga, urut: u > 0 ? u : ++nextUrut, aktif: true, resep: [], ts: now }; mMap.set(key, m); }
         tM.add(key);
       });
       if (sh.type === 'resep') {
