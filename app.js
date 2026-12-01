@@ -4,21 +4,21 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.6.2';
-  const DB_NAME = 'renjana-kasir', DB_VER = 2;
-  const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift'];
-  const MEM = ['meta', 'users', 'bahan', 'menu', 'shift']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
+  const APP_VER = '1.7.0';
+  const DB_NAME = 'renjana-kasir', DB_VER = 3;
+  const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
+  const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
   const IDX = { trx: ['ts', 'shiftId'], kas: ['ts', 'shiftId'], mutasi: ['ts', 'bahanId', 'ref'] };
   const IDLE_MS = 15 * 60 * 1000;
   const KAS_MASUK = ['Modal Tambahan', 'Pendapatan Lain', 'Lainnya'];
   const KAS_KELUAR = ['Belanja Bahan', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Operasional Lain', 'Prive / Ambil Owner'];
   const NON_OPEX = ['Belanja Bahan', 'Prive / Ambil Owner'];
   const NAV = [
-    ['kasir', 'Kasir', 'cup', 'all'], ['trx', 'Transaksi', 'receipt', 'all'], ['kas', 'Kas', 'cash', 'all'], ['stok', 'Stok', 'box', 'all'],
+    ['kasir', 'Kasir', 'cup', 'all'], ['trx', 'Transaksi', 'receipt', 'all'], ['member', 'Pelanggan', 'users', 'all'], ['kas', 'Kas', 'cash', 'all'], ['stok', 'Stok', 'box', 'all'],
     ['menu', 'Menu', 'list', 'owner'], ['laporan', 'Laporan', 'chart', 'owner'], ['setelan', 'Setelan', 'sliders', 'owner'],
   ];
   const NUM_KEYS = ['ts', 'stok', 'min', 'harga', 'qty', 'subtotal', 'diskon', 'total', 'hpp', 'bayar', 'kembali', 'jumlah', 'nilai', 'modalAwal', 'openTs', 'closeTs',
-    'expected', 'fisik', 'selisih', 'prevHarga', 'n', 'tunai', 'non', 'masuk', 'keluar', 'fails', 'until', 'setAt', 'voidTs', 'batalTs', 'maxDiskon', 'val', 'approvedPct', 'urut'];
+    'expected', 'fisik', 'selisih', 'cups', 'vUsed', 'visits', 'lastTs', 'cupMember', 'diskonMember', 'stampAfter', 'vAvailAfter', 'target', 'pct', 'prevHarga', 'n', 'tunai', 'non', 'masuk', 'keluar', 'fails', 'until', 'setAt', 'voidTs', 'batalTs', 'maxDiskon', 'val', 'approvedPct', 'urut'];
 
   const ICONS = {
     cup: '<path d="M5 9h11v4.5A5.5 5.5 0 0 1 10.5 19h0A5.5 5.5 0 0 1 5 13.5z"/><path d="M16 10.5h1.2a2.6 2.6 0 0 1 0 5.2H15.6"/><path d="M8.5 3.5c0 1.6 1.2 1.6 1.2 3.2M12 3.5c0 1.6 1.2 1.6 1.2 3.2"/><path d="M4 21.5h14"/>',
@@ -29,6 +29,7 @@
     chart: '<path d="M3 20.5h18"/><path d="M6.5 16.5v-5M11 16.5V5.5M15.5 16.5v-8M20 16.5V12"/>',
     sliders: '<path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/>',
     lock: '<rect x="5" y="10.5" width="14" height="10.5" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.6c2.6.2 4.4 1.9 5 4.9"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/>',
     leaf: '<path class="fill" d="M20 3.5C11 3.6 4.6 8.8 4.6 15.8c0 1.7.4 3.1 1 4.2 1.2-6 5.2-10.4 10.4-12.6-4.4 3.1-7.4 7.2-8.6 12.3C15.6 20 20.8 13 20 3.5z"/>',
   };
@@ -68,9 +69,9 @@
   }
 
   /* ---------- state ---------- */
-  const S = { meta: {}, users: [], bahan: [], menu: [], shift: [] };
+  const S = { meta: {}, users: [], bahan: [], menu: [], shift: [], pelanggan: [] };
   let db = null, session = null, page = 'kasir';
-  let cart = [], disc = { type: 'rp', val: 0 }, orderName = '';
+  let cart = [], disc = { type: 'rp', val: 0 }, orderName = '', member = null, useVoucher = false, memSearch = '';
   let catSel = 'Semua', search = '';
   let trxDate = todayKey(), kasFrom = todayKey().slice(0, 8) + '01', kasTo = todayKey(), rFrom = todayKey(), rTo = todayKey();
   let loginUser = null, pinBuf = '', busy = false, idleTimer = null, draftTimer = null, pendingRestore = null, renderSeq = 0;
@@ -191,11 +192,24 @@
   }
   function lowStock() { return S.bahan.filter(b => !b.noStok && num(b.stok) <= num(b.min)); }
   function openShift() { return S.shift.find(s => s.status === 'open'); }
+  /* ---------- program stamp pelanggan ---------- */
+  function memberCfg() { const c = cfg().member || {}; return { aktif: c.aktif !== false, target: Math.max(1, Math.round(num(c.target) || 5)), pct: Math.min(100, Math.max(1, num(c.pct) || 50)) }; }
+  function isCupKat(k) { return !isAddon(k) && !/^(snack|makanan|food|waffle|cemilan|camilan)$/i.test(String(k || '').trim()); }
+  function menuKat(id) { const m = S.menu.find(x => x.id === id); return m ? (m.kategori || 'Lainnya') : 'Lainnya'; }
+  function pelById(id) { return id ? S.pelanggan.find(p => p.id === id) : null; }
+  function vAvail(p) { return p ? Math.max(0, Math.floor(num(p.cups) / memberCfg().target) - num(p.vUsed)) : 0; }
+  function voucherItem() { let best = null; cart.forEach(c => { if (isCupKat(menuKat(c.menuId)) && (!best || c.harga > best.harga)) best = c; }); return best; } // cup termahal
+  function maskHp(h) { h = String(h || ''); return isOwner() || h.length < 7 ? h : h.slice(0, 4) + '••••' + h.slice(-3); }
+  function stampDots(n, t) { let s = '<div class="stamps" aria-label="Stamp ' + n + ' dari ' + t + '">'; for (let i = 0; i < t; i++) s += '<i class="' + (i < n ? 'f' : '') + '"></i>'; return s + '</div>'; }
   function calc() {
     const sub = cart.reduce((a, c) => a + c.harga * c.qty, 0);
     let d = disc.type === 'pct' ? Math.round(sub * disc.val / 100) : disc.val;
     d = Math.max(0, Math.min(d, sub));
-    return { sub, disc: d, total: sub - d, pct: sub ? d / sub * 100 : 0 };
+    let mem = 0, memItem = '';
+    const p = pelById(member), mc = memberCfg();
+    if (p && useVoucher && mc.aktif && vAvail(p) > 0) { const it = voucherItem(); if (it) { mem = Math.round(it.harga * mc.pct / 100); memItem = it.nama; } }
+    mem = Math.max(0, Math.min(mem, sub - d));
+    return { sub, disc: d, mem, memItem, total: sub - d - mem, pct: sub ? d / sub * 100 : 0 };
   }
   function discAllowed() {
     if (isOwner()) return true;
@@ -215,7 +229,7 @@
   }
   function saveDraft() {
     clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => { commit([['meta', { id: 'draft', cart: cart.map(c => Object.assign({}, c)), disc: Object.assign({}, disc), orderName }]]).catch(() => {}); }, 300);
+    draftTimer = setTimeout(() => { commit([['meta', { id: 'draft', cart: cart.map(c => Object.assign({}, c)), disc: Object.assign({}, disc), orderName, member, useVoucher }]]).catch(() => {}); }, 300);
   }
   // Membersihkan data dari file backup: angka dipaksa jadi angka, tipe aneh dibuang.
   function sanitize(v, key) {
@@ -247,14 +261,17 @@
   function receiptLines(t) {
     const L = headLines();
     L.push(HR, lr('No', t.no), lr('Tanggal', fdts(t.ts)), ...lrs('Kasir', t.userNama));
-    if (t.pelanggan) L.push(...lrs('Pelanggan', t.pelanggan));
+    if (t.memberNama) L.push(...lrs('Member', t.memberNama));
+    if (t.pelanggan && t.pelanggan !== t.memberNama) L.push(...lrs('Pelanggan', t.pelanggan));
     L.push(HR);
     t.items.forEach(i => { wrap(i.nama).forEach(x => L.push(x)); L.push(lr(' ' + i.qty + ' x ' + rp(i.harga), rp(i.qty * i.harga))); if (i.catatan) wrap(' * ' + i.catatan).forEach(x => L.push(x)); });
     L.push(HR, lr('Subtotal', rp(t.subtotal)));
     if (t.diskon) L.push(lr('Diskon', '-' + rp(t.diskon)));
+    if (t.diskonMember) L.push(lr('Voucher member ' + (t.pct || 50) + '%', '-' + rp(t.diskonMember)));
     L.push(lr('TOTAL', rp(t.total)), lr('Bayar (' + t.metode + ')', rp(t.bayar)));
     if (t.metode === 'Tunai') L.push(lr('Kembali', rp(t.kembali)));
     if (t.status === 'void') L.push(HR, center('*** DIBATALKAN ***'));
+    if (t.memberNama && t.target) { L.push(HR, center('Stamp kopi: ' + t.stampAfter + '/' + t.target)); if (t.vAvailAfter > 0) L.push(center('Voucher ' + (t.pct || 50) + '% siap dipakai: ' + t.vAvailAfter)); }
     L.push(HR);
     wrap(cfg().footer || 'Good Coffee, Good Mood').forEach(x => L.push(center(x)));
     return L;
@@ -277,7 +294,8 @@
   function receiptWa(t) {
     const c = cfg(), L = waHead();
     L.push('', 'No: ' + t.no, 'Tanggal: ' + fdts(t.ts), 'Kasir: ' + waClean(t.userNama));
-    if (t.pelanggan) L.push('Pelanggan: ' + waClean(t.pelanggan));
+    if (t.memberNama) L.push('Member: ' + waClean(t.memberNama));
+    if (t.pelanggan && t.pelanggan !== t.memberNama) L.push('Pelanggan: ' + waClean(t.pelanggan));
     L.push('', '*Pesanan*');
     t.items.forEach(i => {
       L.push(i.qty + 'x ' + waClean(i.nama) + (i.qty > 1 ? ' (@' + rp(i.harga) + ')' : '') + ' — ' + rp(i.qty * i.harga));
@@ -285,9 +303,14 @@
     });
     L.push('', 'Subtotal: ' + rp(t.subtotal));
     if (t.diskon) L.push('Diskon: -' + rp(t.diskon));
+    if (t.diskonMember) L.push('Voucher member ' + (t.pct || 50) + '% (' + waClean(t.vItem) + '): -' + rp(t.diskonMember));
     L.push('*Total: ' + rp(t.total) + '*', 'Bayar (' + t.metode + '): ' + rp(t.bayar));
     if (t.metode === 'Tunai') L.push('Kembali: ' + rp(t.kembali));
     if (t.status === 'void') L.push('', '*TRANSAKSI DIBATALKAN*');
+    if (t.memberNama && t.target && t.status !== 'void') {
+      L.push('', '☕ Stamp kopi kamu: *' + t.stampAfter + '/' + t.target + '*');
+      L.push(t.vAvailAfter > 0 ? 'Kamu punya *' + t.vAvailAfter + ' voucher ' + (t.pct || 50) + '%* untuk 1 cup di kunjungan berikutnya 🎉' : 'Kumpulkan ' + (t.target - t.stampAfter) + ' cup lagi untuk voucher ' + (t.pct || 50) + '% 🎉');
+    }
     if (c.footer) L.push('', waClean(c.footer));
     return L.join('\n');
   }
@@ -381,7 +404,7 @@
   function pageHTML() {
     switch (page) {
       case 'trx': return pageTrx(); case 'kas': return pageKas(); case 'stok': return pageStok(); case 'menu': return pageMenu();
-      case 'laporan': return pageLaporan(); case 'setelan': return pageSetelan(); default: return pageKasir();
+      case 'member': return pagePelanggan(); case 'laporan': return pageLaporan(); case 'setelan': return pageSetelan(); default: return pageKasir();
     }
   }
   function navHTML() {
@@ -502,13 +525,37 @@
       '<div class="qty"><button data-act="ci-dec" data-i="' + i + '" aria-label="Kurangi">−</button><span>' + c.qty + '</span><button data-act="ci-inc" data-i="' + i + '" aria-label="Tambah">+</button></div>' +
       '<div class="ci-tot">' + rp(c.harga * c.qty) + '</div></div>').join('');
     return '<div class="cart-head"><h3>Pesanan</h3>' + (cart.length ? '<button class="link danger" data-act="cart-clear">Kosongkan</button>' : '') + '</div>' +
-      '<input class="inp" data-input="order-name" placeholder="Nama pelanggan / No. meja (opsional)" maxlength="40" value="' + esc(orderName) + '">' +
+      '<input class="inp" data-input="order-name" placeholder="Nama pelanggan / No. meja (opsional)" maxlength="40" value="' + esc(orderName) + '">' + memberRowHTML() +
       '<div class="cart-items">' + (rows || '<p class="muted center pad">Belum ada item.<br>Ketuk menu untuk menambah.</p>') + '</div>' +
       '<div class="cart-foot"><div class="row"><span>Subtotal</span><span>' + rp(t.sub) + '</span></div>' +
       '<div class="row"><button class="link" data-act="disc"' + (cart.length ? '' : ' disabled') + '>Diskon' + (disc.val ? ' (' + (disc.type === 'pct' ? disc.val + '%' : rp(disc.val)) + ')' : '') + '</button><span>' + (t.disc ? '-' + rp(t.disc) : '-') + '</span></div>' +
+      (t.mem ? '<div class="row voucher-row"><span>Voucher member ' + memberCfg().pct + '% <small>(' + esc(t.memItem) + ')</small></span><span>-' + rp(t.mem) + '</span></div>' : '') +
       (!discAllowed() ? '<p class="err-text small">Diskon melebihi batas kasir (' + maxDisc() + '%). Ubah diskon atau minta PIN owner.</p>' : '') +
       '<div class="row total"><span>Total</span><span>' + rp(t.total) + '</span></div>' +
       '<button class="btn primary xl block" data-act="pay"' + (cart.length ? '' : ' disabled') + '>Bayar ' + rp(t.total) + '</button></div>';
+  }
+  function memberRowHTML() {
+    const mc = memberCfg(); if (!mc.aktif) return '';
+    const p = pelById(member);
+    if (!p) return '<button class="member-btn" data-act="member-pick">' + ic('users') + '<span>Pelanggan member<small>Catat stamp: ' + mc.target + ' cup = voucher ' + mc.pct + '%</small></span></button>';
+    const va = vAvail(p), st = num(p.cups) % mc.target, cupNow = cart.filter(c => isCupKat(menuKat(c.menuId))).reduce((x, c) => x + c.qty, 0);
+    return '<div class="member-card"><div class="mc-top"><div><b>' + esc(p.nama) + '</b><div class="small muted">Stamp ' + st + '/' + mc.target + (cupNow ? ', +' + cupNow + ' cup dari pesanan ini' : '') + '</div></div>' +
+      '<div class="mc-act"><button class="link" data-act="member-pick">Ganti</button><button class="link danger" data-act="member-clear">Lepas</button></div></div>' + stampDots(st, mc.target) +
+      (va > 0 ? '<label class="check voucher"><input type="checkbox" data-change="voucher"' + (useVoucher ? ' checked' : '') + '> Pakai voucher ' + mc.pct + '% untuk 1 cup <span class="badge green">' + va + ' voucher</span></label>' : '') + '</div>';
+  }
+  function memberListHTML(q) {
+    q = String(q || '').toLowerCase().trim(); const qd = q.replace(/\D/g, ''), mc = memberCfg();
+    const list = S.pelanggan.filter(p => !q || p.nama.toLowerCase().indexOf(q) >= 0 || (qd.length >= 3 && String(p.hp || '').indexOf(qd) >= 0)).sort((a, b) => num(b.lastTs) - num(a.lastTs)).slice(0, 40);
+    if (!list.length) return '<p class="muted pad">' + (S.pelanggan.length ? 'Tidak ditemukan. Tambahkan sebagai pelanggan baru di bawah.' : 'Belum ada pelanggan. Tambahkan di bawah.') + '</p>';
+    return list.map(p => '<button class="member-item" data-act="member-select" data-id="' + esc(p.id) + '"><span><b>' + esc(p.nama) + '</b>' + (p.hp ? ' <small class="muted">' + esc(maskHp(p.hp)) + '</small>' : '') + '</span>' +
+      '<span class="small">Stamp ' + (num(p.cups) % mc.target) + '/' + mc.target + (vAvail(p) ? ' <span class="badge green">' + vAvail(p) + ' voucher</span>' : '') + '</span></button>').join('');
+  }
+  function memberModal() {
+    openModal('<h3>Pilih pelanggan</h3><input class="inp" type="search" placeholder="Cari nama atau no. HP…" aria-label="Cari pelanggan" data-input="member-search" autofocus>' +
+      '<div id="member-list" class="member-list">' + memberListHTML('') + '</div>' +
+      '<form data-form="member-new" class="member-new" autocomplete="off"><h4>Pelanggan baru</h4><div class="grid2"><div><label class="lbl">Nama</label><input class="inp" name="nama" required maxlength="40"></div>' +
+      '<div><label class="lbl">No. HP (opsional, untuk membedakan nama sama)</label><input class="inp" name="hp" inputmode="tel" maxlength="16"></div></div>' +
+      '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Tambah & pilih</button></div></form>');
   }
   function refreshPos() { const g = $('#menu-grid'), c = $('#cart'); if (g) g.innerHTML = gridHTML(); if (c) c.innerHTML = cartHTML(); saveDraft(); }
   function quickCash(total) {
@@ -540,12 +587,21 @@
     const items = cart.map(c => { const m = S.menu.find(x => x.id === c.menuId); return { menuId: c.menuId, nama: c.nama, kategori: (m && m.kategori) || 'Lainnya', harga: c.harga, qty: c.qty, catatan: c.catatan || '', hpp: Math.round(menuHpp(m)) }; });
     const usage = {};
     items.forEach(it => { const m = S.menu.find(x => x.id === it.menuId); ((m && m.resep) || []).forEach(r => { usage[r.bahanId] = (usage[r.bahanId] || 0) + r.qty * it.qty; }); });
+    const p = pelById(member), mc = memberCfg();
+    if (t.mem > 0 && (!p || vAvail(p) < 1)) throw new Error('Voucher pelanggan tidak tersedia.');
+    const cupCount = items.filter(i => isCupKat(i.kategori)).reduce((x, i) => x + i.qty, 0);
     const trx = {
       id: uid(), no: nn.no, ts: now, items, subtotal: t.sub, diskon: t.disc, diskonOleh: t.disc ? (disc.approvedBy || session.nama) : '', total: t.total,
+      memberId: p ? p.id : undefined, memberNama: p ? p.nama : '', cupMember: p ? cupCount : 0, vPakai: !!(p && t.mem > 0), diskonMember: t.mem, vItem: t.memItem,
       hpp: items.reduce((a, i) => a + i.hpp * i.qty, 0), metode, bayar: metode === 'Tunai' ? bayar : t.total, kembali: metode === 'Tunai' ? bayar - t.total : 0,
-      pelanggan: str(orderName, 40), userId: session.id, userNama: session.nama, shiftId: sh.id, status: 'ok',
+      pelanggan: str(orderName, 40) || (p ? p.nama : ''), userId: session.id, userNama: session.nama, shiftId: sh.id, status: 'ok',
     };
     const ops = [['trx', trx], ['meta', nn.counter]];
+    if (p) {
+      const np = Object.assign({}, p, { cups: num(p.cups) + cupCount, vUsed: num(p.vUsed) + (t.mem > 0 ? 1 : 0), visits: num(p.visits) + 1, lastTs: now });
+      trx.stampAfter = np.cups % mc.target; trx.target = mc.target; trx.vAvailAfter = Math.max(0, Math.floor(np.cups / mc.target) - np.vUsed); trx.pct = mc.pct;
+      ops.push(['pelanggan', np]);
+    }
     let minus = false;
     Object.keys(usage).forEach(bid => {
       const b = bahanById(bid); if (!b || b.noStok) return;
@@ -554,7 +610,7 @@
       ops.push(['mutasi', { id: uid(), ts: now, bahanId: bid, jenis: 'jual', qty: -r3(usage[bid]), nilai: -Math.round(usage[bid] * num(b.harga)), ref: trx.id, ket: trx.no, userNama: session.nama }]);
     });
     await commit(ops);
-    cart = []; disc = { type: 'rp', val: 0 }; orderName = '';
+    cart = []; disc = { type: 'rp', val: 0 }; orderName = ''; member = null; useVoucher = false;
     if (minus) toast('Perhatian: ada stok bahan yang minus. Cek halaman Stok.', 'err');
     return trx;
   }
@@ -608,6 +664,32 @@
       '<label class="lbl">Alasan pembatalan</label><input class="inp" name="alasan" required maxlength="100" autofocus placeholder="cth: salah input menu">' +
       '<label class="lbl">PIN owner</label><input class="inp" name="pin" type="password" inputmode="numeric" maxlength="6" required>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Kembali</button><button class="btn danger">Batalkan Transaksi</button></div></form>');
+  }
+
+  /* ---------- PELANGGAN ---------- */
+  function memRows() {
+    const mc = memberCfg(), q = memSearch.toLowerCase().trim(), qd = q.replace(/\D/g, '');
+    const list = S.pelanggan.filter(p => !q || p.nama.toLowerCase().indexOf(q) >= 0 || (qd.length >= 3 && String(p.hp || '').indexOf(qd) >= 0)).sort((a, b) => num(b.cups) - num(a.cups) || byName(a, b));
+    return list.map(p => '<tr' + (isOwner() ? ' class="click" data-act="member-edit" data-id="' + esc(p.id) + '"' : '') + '><td><b>' + esc(p.nama) + '</b></td><td>' + esc(maskHp(p.hp) || '-') + '</td><td class="num"><b>' + num(p.cups) + '</b></td>' +
+      '<td>' + stampDots(num(p.cups) % mc.target, mc.target) + '</td><td>' + (vAvail(p) ? '<span class="badge green">' + vAvail(p) + ' voucher</span>' : '<span class="muted">-</span>') + '</td><td class="num">' + num(p.vUsed) + '</td><td class="num">' + num(p.visits) + '</td><td>' + (p.lastTs ? esc(fdt(p.lastTs)) : '-') + '</td></tr>').join('') ||
+      '<tr><td colspan="8" class="muted center pad">' + (S.pelanggan.length ? 'Tidak ditemukan.' : 'Belum ada pelanggan. Tambahkan dari layar Kasir → "Pelanggan member".') + '</td></tr>';
+  }
+  function pagePelanggan() {
+    const mc = memberCfg(), totVa = S.pelanggan.reduce((x, p) => x + vAvail(p), 0);
+    return '<header class="ph"><h2 class="script">Pelanggan</h2><label class="searchbox auto-w">' + ic('search') + '<input class="inp" type="search" placeholder="Cari nama / no. HP…" aria-label="Cari pelanggan" data-input="mem-page-search" value="' + esc(memSearch) + '"></label>' +
+      '<button class="btn primary" data-act="member-add">Pelanggan baru</button></header>' +
+      (mc.aktif ? '<p class="note">Program stamp: setiap <b>' + mc.target + ' cup minuman</b> = 1 voucher <b>potongan ' + mc.pct + '% untuk 1 cup</b> di pesanan berikutnya. Snack dan menu Tambahan tidak dihitung.</p>'
+        : '<div class="warn-banner">Program stamp pelanggan sedang nonaktif. Owner bisa menyalakannya di Setelan.</div>') +
+      '<div class="stats">' + stat('Jumlah pelanggan', S.pelanggan.length) + stat('Total cup member', S.pelanggan.reduce((x, p) => x + num(p.cups), 0)) + stat('Voucher siap dipakai', totVa, totVa ? 'ok' : '') + stat('Voucher sudah dipakai', sum(S.pelanggan, 'vUsed')) + '</div>' +
+      '<div class="card"><table class="tbl"><thead><tr><th>Nama</th><th>No. HP</th><th class="num">Total cup</th><th>Stamp</th><th>Voucher</th><th class="num">Terpakai</th><th class="num">Kunjungan</th><th>Terakhir datang</th></tr></thead><tbody id="mem-tbody">' + memRows() + '</tbody></table></div>' +
+      '<p class="muted small">Data pelanggan hanya tersimpan di tablet ini dan ikut di file backup terkunci. ' + (isOwner() ? 'Ketuk nama untuk mengubah atau menghapus.' : 'No. HP disamarkan untuk kasir.') + '</p>';
+  }
+  function memberEditModal(id) {
+    const p = pelById(id); if (!p) return;
+    openModal('<form data-form="member-edit" autocomplete="off"><h3>Ubah Pelanggan</h3><input type="hidden" name="id" value="' + esc(p.id) + '">' +
+      '<div class="grid2"><div><label class="lbl">Nama</label><input class="inp" name="nama" required maxlength="40" value="' + esc(p.nama) + '"></div><div><label class="lbl">No. HP</label><input class="inp" name="hp" inputmode="tel" maxlength="16" value="' + esc(p.hp || '') + '"></div></div>' +
+      '<p class="muted small mt">Total ' + num(p.cups) + ' cup, ' + num(p.visits) + ' kunjungan, ' + num(p.vUsed) + ' voucher terpakai, ' + vAvail(p) + ' voucher tersedia.</p>' +
+      '<div class="modal-actions"><button type="button" class="btn danger left" data-act="member-del" data-id="' + esc(p.id) + '">Hapus</button><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
   }
 
   /* ---------- KAS ---------- */
@@ -749,6 +831,18 @@
   /* ---------- LAPORAN ---------- */
   function isAddon(kat) { return /^(tambahan|add.?on|extra|topping)$/i.test(String(kat || '').trim()); }
   function katOf(i) { if (i.kategori) return i.kategori; const m = S.menu.find(x => x.id === i.menuId); return m ? (m.kategori || 'Lainnya') : 'Lainnya'; }
+  function memberReport(ok) {
+    const mt = ok.filter(t => t.memberId), vp = mt.filter(t => t.vPakai);
+    if (!mt.length && !S.pelanggan.length) return '';
+    const uniq = new Set(mt.map(t => t.memberId)).size;
+    return '<div class="card"><h3>Program Pelanggan</h3><table class="tbl compact"><tbody>' +
+      '<tr><td>Transaksi oleh pelanggan member</td><td class="num"><b>' + mt.length + '</b> dari ' + ok.length + ' (' + pct(mt.length, ok.length) + ')</td></tr>' +
+      '<tr><td>Pelanggan member yang datang</td><td class="num">' + uniq + ' orang</td></tr>' +
+      '<tr><td>Cup dibeli pelanggan member</td><td class="num">' + sum(mt, 'cupMember') + ' cup</td></tr>' +
+      '<tr><td>Voucher dipakai</td><td class="num">' + vp.length + ' kali</td></tr>' +
+      '<tr class="b"><td>Total potongan voucher</td><td class="num">-' + rp(sum(vp, 'diskonMember')) + '</td></tr></tbody></table>' +
+      '<p class="muted small pad-x">Potongan voucher sudah mengurangi "Penjualan bersih".</p></div>';
+  }
   function pct(a, b) { return b ? Math.round(a / b * 100) + '%' : '-'; }
   // Ringkasan penjualan per cup/menu dari daftar transaksi
   function salesBreakdown(ok) {
@@ -821,6 +915,7 @@
         days.map(d => { const x = B.byDay[d]; return '<tr><td>' + esc(new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })) + '</td><td class="num">' + x.trx + '</td><td class="num"><b>' + x.cup + '</b></td><td class="num">' + rp(x.omzet) + '</td><td class="num muted">' + rp(x.hpp) + '</td><td class="num">' + rp(x.omzet - x.hpp) + '</td></tr>'; }).join('') +
         '<tr class="grp"><td><b>Total</b></td><td class="num"><b>' + ok.length + '</b></td><td class="num"><b>' + B.cupQty + '</b></td><td class="num"><b>' + rp(omzet) + '</b></td><td class="num">' + rp(hpp) + '</td><td class="num"><b>' + rp(kotor) + '</b></td></tr></tbody></table>' +
         '<p class="muted small pad-x">Rata-rata ' + (Math.round(B.cupQty / days.length * 10) / 10).toLocaleString('id-ID') + ' cup per hari buka.</p></div>' : '') +
+      memberReport(ok) +
       '<div class="two-col"><div class="card"><h3>Metode Bayar</h3><table class="tbl"><tbody>' + (Object.entries(byMet).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + v.n + ' trx</td><td class="num">' + rp(v.v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div>' +
       '<div class="card"><h3>Pengeluaran per Kategori</h3><table class="tbl"><tbody>' + (Object.entries(byKat).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + rp(v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div></div>' +
       '<div class="card"><h3>Riwayat Shift</h3><table class="tbl"><thead><tr><th>Buka</th><th>Tutup</th><th>Kasir</th><th class="num">Seharusnya</th><th class="num">Fisik</th><th class="num">Selisih</th><th></th></tr></thead><tbody>' +
@@ -847,8 +942,8 @@
       rows = [['Kategori', 'Menu', 'Terjual (cup/porsi)', 'Harga rata-rata', 'Omzet', 'Modal (HPP)', 'Untung kotor', 'Margin %']];
       B.rows.sort((x, y) => String(x.kat).localeCompare(String(y.kat)) || y.q - x.q).forEach(r => rows.push([r.kat, r.nama, r.q, Math.round(r.q ? r.v / r.q : 0), Math.round(r.v), Math.round(r.h), Math.round(r.v - r.h), r.v ? Math.round((r.v - r.h) / r.v * 100) : 0]));
     } else if (kind === 'trx') {
-      rows = [['No', 'Waktu', 'Status', 'Pelanggan', 'Kasir', 'Metode', 'Subtotal', 'Diskon', 'Diskon oleh', 'Total', 'HPP', 'Item']];
-      (await byRange('trx', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(t => rows.push([t.no, fdt(t.ts), t.status === 'ok' ? 'OK' : 'BATAL', t.pelanggan, t.userNama, t.metode, t.subtotal, t.diskon, t.diskonOleh || '', t.total, t.hpp, t.items.map(i => i.qty + 'x ' + i.nama).join(', ')]));
+      rows = [['No', 'Waktu', 'Status', 'Pelanggan', 'Member', 'Kasir', 'Metode', 'Subtotal', 'Diskon', 'Diskon oleh', 'Voucher member', 'Total', 'HPP', 'Item']];
+      (await byRange('trx', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(t => rows.push([t.no, fdt(t.ts), t.status === 'ok' ? 'OK' : 'BATAL', t.pelanggan, t.memberNama || '', t.userNama, t.metode, t.subtotal, t.diskon, t.diskonOleh || '', num(t.diskonMember), t.total, t.hpp, t.items.map(i => i.qty + 'x ' + i.nama).join(', ')]));
     } else if (kind === 'item') {
       rows = [['No Trx', 'Waktu', 'Kategori', 'Menu', 'Qty', 'Harga', 'Jumlah', 'HPP/porsi', 'Catatan']];
       (await byRange('trx', rFrom, rTo)).filter(okTrx).sort((x, y) => x.ts - y.ts).forEach(t => t.items.forEach(i => rows.push([t.no, fdt(t.ts), katOf(i), i.nama, i.qty, i.harga, i.qty * i.harga, i.hpp, i.catatan])));
@@ -880,6 +975,9 @@
       '<label class="lbl">Tulisan bawah struk</label><input class="inp" name="footer" maxlength="80" value="' + esc(c.footer || '') + '">' +
       '<label class="lbl">Batas diskon kasir tanpa PIN owner (%)</label><input class="inp" type="number" name="maxDiskon" min="0" max="100" step="1" value="' + maxDisc() + '">' +
       '<label class="check"><input type="checkbox" name="printer"' + (c.printer ? ' checked' : '') + '> Pakai printer struk (tampilkan tombol Cetak)</label>' +
+      '<h3 class="mt">Program stamp pelanggan</h3><label class="check"><input type="checkbox" name="memAktif"' + (memberCfg().aktif ? ' checked' : '') + '> Aktif</label>' +
+      '<div class="grid2"><div><label class="lbl">Jumlah cup untuk 1 voucher</label><input class="inp" type="number" name="memTarget" min="1" max="50" step="1" value="' + memberCfg().target + '"></div>' +
+      '<div><label class="lbl">Potongan voucher untuk 1 cup (%)</label><input class="inp" type="number" name="memPct" min="1" max="100" step="1" value="' + memberCfg().pct + '"></div></div>' +
       '<button class="btn primary mt">Simpan Setelan</button></form>' +
       '<div class="card padded"><h3>Backup & Pemulihan</h3><p class="muted">File backup <b>dikunci dengan kata sandi</b>. Simpan file-nya di tempat lain (Drive, flashdisk) dan catat kata sandinya di tempat aman.</p>' +
       '<p>Backup terakhir: <b>' + (S.meta.backup ? esc(fdt(S.meta.backup.ts)) : 'belum pernah') + '</b></p>' +
@@ -921,6 +1019,7 @@
   }
   function validBackup(d) {
     if (!d || typeof d !== 'object') return false;
+    if (d.pelanggan === undefined) d.pelanggan = [];
     return STORES.every(s => Array.isArray(d[s]) && d[s].every(r => r && typeof r === 'object' && typeof r.id === 'string' && r.id.length < 200)) &&
       d.users.some(u => u.role === 'owner' && typeof u.salt === 'string' && typeof u.pinHash === 'string');
   }
@@ -1231,6 +1330,17 @@
     backup() { requireOwner(); backupModal(); },
     async 'check-update'() { await checkUpdate(); },
     'reload-app'() { location.reload(); },
+    'member-pick'() { memberModal(); },
+    'member-add'() { memberModal(); },
+    'member-select'(el) { const p = pelById(el.dataset.id); if (!p) return; member = p.id; useVoucher = vAvail(p) > 0; closeModal(); if (page === 'kasir') refreshPos(); else { toast(p.nama + ' dipilih untuk pesanan berikutnya.', 'ok'); saveDraft(); } },
+    'member-clear'() { member = null; useVoucher = false; refreshPos(); },
+    'member-edit'(el) { requireOwner(); memberEditModal(el.dataset.id); },
+    async 'member-del'(el) {
+      requireOwner(); const p = pelById(el.dataset.id); if (!p) return;
+      if (!confirm('Hapus pelanggan "' + p.nama + '" beserta stamp & vouchernya? Riwayat transaksi tetap ada.')) return;
+      await commit([['pelanggan', p, true]]); if (member === p.id) { member = null; useVoucher = false; }
+      closeModal(); renderMain(); toast('Pelanggan dihapus.');
+    },
     async 'img-share'() {
       if (!imgShare) return;
       try { await navigator.share({ files: [imgShare.file], title: imgShare.name }); } catch (e) { if (e.name !== 'AbortError') throw new Error('Browser ini tidak bisa membagikan gambar. Pakai tekan-tahan gambar → Simpan gambar.'); }
@@ -1258,7 +1368,7 @@
       if (!usaha || !nama) throw new Error('Nama usaha dan nama owner wajib diisi.');
       checkNewPin(pin, String(fd.get('pin2')));
       const salt = newSalt(), u = { id: uid(), nama, role: 'owner', salt, pinHash: await hashPin(pin, salt), aktif: true, ts: Date.now() };
-      let ops = [['meta', { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: 'Nikmati setiap tegukan, rasakan Renjananya! IG @renjana_coffe46', maxDiskon: 10, printer: false, ts: Date.now() }], ['users', u]];
+      let ops = [['meta', { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: 'Nikmati setiap tegukan, rasakan Renjananya! IG @renjana_coffe46', maxDiskon: 10, printer: false, member: { aktif: true, target: 5, pct: 50 }, ts: Date.now() }], ['users', u]];
       if (fd.get('contoh')) ops = ops.concat(seedOps());
       await commit(ops);
       session = { id: u.id, nama: u.nama, role: u.role }; page = 'kasir'; resetIdle(); render();
@@ -1306,6 +1416,8 @@
       const alasan = str(fd.get('alasan')); if (!alasan) throw new Error('Isi alasan pembatalan.');
       const owner = await checkOwnerPin(String(fd.get('pin')));
       const now = Date.now(), ops = [['trx', Object.assign({}, t, { status: 'void', voidTs: now, voidBy: owner.nama, voidReason: alasan })]];
+      const pm = pelById(t.memberId);
+      if (pm) ops.push(['pelanggan', Object.assign({}, pm, { cups: Math.max(0, num(pm.cups) - num(t.cupMember)), vUsed: Math.max(0, num(pm.vUsed) - (t.vPakai ? 1 : 0)), visits: Math.max(0, num(pm.visits) - 1) })]);
       (await byKey('mutasi', 'ref', t.id)).filter(m => m.jenis === 'jual').forEach(m => {
         const b = bahanById(m.bahanId); if (!b) return;
         ops.push(['bahan', Object.assign({}, b, { stok: r3(b.stok - m.qty) })]);
@@ -1372,6 +1484,23 @@
       await commit(ops); renderMain(); await mutasiModal(b.id);
       toast('Stok masuk dibatalkan. Stok ' + b.nama + ' sekarang ' + fq(newStok) + ' ' + b.satuan + '.', 'ok');
     },
+    async 'member-new'(f, fd) {
+      const nama = str(fd.get('nama'), 40), hp = String(fd.get('hp') || '').replace(/\D/g, '').slice(0, 15);
+      if (!nama) throw new Error('Nama pelanggan wajib diisi.');
+      const dup = S.pelanggan.find(p => p.nama.toLowerCase() === nama.toLowerCase() && (!hp || !p.hp || p.hp === hp));
+      let p = dup;
+      if (!dup) { p = { id: uid(), nama, hp, cups: 0, vUsed: 0, visits: 0, ts: Date.now(), lastTs: null, dibuatOleh: session.nama }; await commit([['pelanggan', p]]); }
+      member = p.id; useVoucher = vAvail(p) > 0; closeModal();
+      if (page === 'kasir') refreshPos(); else { renderMain(); saveDraft(); }
+      toast(dup ? 'Nama sudah terdaftar, memakai data pelanggan yang ada.' : 'Pelanggan ' + nama + ' ditambahkan.', dup ? '' : 'ok');
+    },
+    async 'member-edit'(f, fd) {
+      requireOwner(); const p = pelById(fd.get('id')); if (!p) throw new Error('Pelanggan tidak ditemukan.');
+      const nama = str(fd.get('nama'), 40), hp = String(fd.get('hp') || '').replace(/\D/g, '').slice(0, 15);
+      if (!nama) throw new Error('Nama wajib diisi.');
+      if (S.pelanggan.some(x => x.id !== p.id && x.nama.toLowerCase() === nama.toLowerCase() && (x.hp || '') === hp)) throw new Error('Pelanggan dengan nama & no. HP ini sudah ada.');
+      await commit([['pelanggan', Object.assign({}, p, { nama, hp })]]); closeModal(); renderMain(); toast('Data pelanggan disimpan.', 'ok');
+    },
     async opname(f, fd) {
       requireOwner();
       const now = Date.now(), ket = str(fd.get('ket'), 80) || 'Stok opname', ops = [];
@@ -1400,7 +1529,8 @@
       requireOwner();
       const usaha = str(fd.get('usaha'), 50); if (!usaha) throw new Error('Nama usaha wajib diisi.');
       const md = Math.min(100, Math.max(0, Math.round(num(fd.get('maxDiskon')))));
-      await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), maxDiskon: md, printer: !!fd.get('printer') })]]);
+      await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), maxDiskon: md, printer: !!fd.get('printer'),
+        member: { aktif: !!fd.get('memAktif'), target: Math.min(50, Math.max(1, Math.round(num(fd.get('memTarget')) || 5))), pct: Math.min(100, Math.max(1, Math.round(num(fd.get('memPct')) || 50))) } })]]);
       renderMain(); toast('Setelan disimpan', 'ok');
     },
     async 'user-save'(f, fd) {
@@ -1453,11 +1583,14 @@
   const INPUT = {
     'pos-search'(el) { search = el.value; const g = $('#menu-grid'); if (g) g.innerHTML = gridHTML(); },
     'order-name'(el) { orderName = el.value; saveDraft(); },
+    'member-search'(el) { const l = $('#member-list'); if (l) l.innerHTML = memberListHTML(el.value); const f = $('form[data-form="member-new"]'); if (f && /^[^\d]/.test(el.value)) f.nama.value = el.value; },
+    'mem-page-search'(el) { memSearch = el.value; const tb = $('#mem-tbody'); if (tb) tb.innerHTML = memRows(); },
     'pay-amt'() { updatePay(); },
     'sc-fisik'(el) { const e = $('#sc-exp'), s = $('#sc-sel'); if (!e || !s) return; const d = num(el.value) - num(e.dataset.v); s.textContent = el.value === '' ? '-' : (d === 0 ? 'Pas ✓' : rp(d)); s.className = d < 0 ? 'red-text' : 'ok-text'; },
   };
   const CHANGE = {
     'pay-method'() { updatePay(); },
+    voucher(el) { useVoucher = el.checked; refreshPos(); },
     'trx-date'(el) { trxDate = el.value || todayKey(); renderMain(); },
     'kas-from'(el) { kasFrom = el.value || kasFrom; renderMain(); },
     'kas-to'(el) { kasTo = el.value || kasTo; renderMain(); },
@@ -1567,6 +1700,7 @@
       cart = d.cart.filter(c => c && typeof c.menuId === 'string').map(c => ({ menuId: c.menuId, nama: str(c.nama, 60), harga: Math.max(0, num(c.harga)), qty: Math.max(1, Math.round(num(c.qty))), catatan: str(c.catatan, 60) }));
       if (d.disc) disc = { type: d.disc.type === 'pct' ? 'pct' : 'rp', val: Math.max(0, num(d.disc.val)), approvedBy: d.disc.approvedBy ? str(d.disc.approvedBy, 40) : undefined, approvedPct: num(d.disc.approvedPct) };
       orderName = str(d.orderName, 40);
+      member = pelById(d.member) ? d.member : null; useVoucher = !!(member && d.useVoucher);
     }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     bindEvents(); render();

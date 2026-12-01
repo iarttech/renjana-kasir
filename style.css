@@ -257,3 +257,24 @@ progress::-webkit-progress-bar{background:#ECE6D7;border-radius:6px}
 progress::-webkit-progress-value{background:var(--daun);border-radius:6px}
 progress::-moz-progress-bar{background:var(--daun);border-radius:6px}
 .stat .v small{font-size:13px;font-weight:600}
+/* ---------- pelanggan / stamp ---------- */
+.member-btn{display:flex;align-items:center;gap:12px;width:100%;border:1.5px dashed var(--daun);background:#F3F6EC;border-radius:14px;padding:10px 14px;text-align:left;color:var(--hutan);font-weight:700}
+.member-btn span{display:flex;flex-direction:column;line-height:1.3}
+.member-btn small{font-weight:500;color:var(--abu);font-size:12px}
+.member-card{border:1.5px solid var(--daun);background:#F3F6EC;border-radius:14px;padding:10px 14px}
+.mc-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.mc-act{display:flex;gap:12px}
+.stamps{display:flex;gap:6px;margin-top:8px}
+.stamps i{width:18px;height:18px;border-radius:50%;border:2px solid var(--daun);background:#fff}
+.stamps i.f{background:var(--hutan);border-color:var(--hutan)}
+.tbl .stamps{margin-top:0}
+.tbl .stamps i{width:14px;height:14px}
+.check.voucher{margin-top:10px;font-weight:600;color:var(--hutan)}
+.voucher-row{color:var(--ok)!important;font-weight:600}
+.voucher-row small{font-weight:500}
+.member-list{display:flex;flex-direction:column;gap:6px;max-height:34vh;overflow:auto;margin:12px 0}
+.member-item{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1.5px solid var(--garis);background:#fff;border-radius:12px;padding:12px 14px;text-align:left}
+.member-item:active{background:var(--daun-l)}
+.member-new{border-top:1.5px dashed var(--garis);padding-top:8px;margin-top:6px}
+.member-new h4{margin:8px 0 0;font-size:16px}
+.searchbox.auto-w{flex:0 1 320px}

@@ -1,6 +1,6 @@
 # Renjana Coffee — Kasir Offline
 
-Aplikasi kasir untuk tablet Android. Developed by iartech · v1.6.2
+Aplikasi kasir untuk tablet Android. Developed by iartech · v1.7.0
 
 ## Fitur
 - **Kasir (POS)**: menu per kategori, cari menu, catatan pesanan, diskon Rp/% (kasir dibatasi, di atasnya wajib PIN owner), bayar Tunai/QRIS/Transfer, kembalian otomatis, pesanan tidak hilang walau aplikasi tertutup.
