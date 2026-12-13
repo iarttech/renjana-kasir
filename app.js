@@ -4,15 +4,15 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.9.0';
+  const APP_VER = '1.9.1';
   const DB_NAME = 'renjana-kasir', DB_VER = 3;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
   const IDX = { trx: ['ts', 'shiftId'], kas: ['ts', 'shiftId'], mutasi: ['ts', 'bahanId', 'ref'] };
   const IDLE_MS = 15 * 60 * 1000;
   const KAS_MASUK = ['Modal Tambahan', 'Pendapatan Lain', 'Lainnya'];
-  const KAS_KELUAR = ['Belanja Bahan', 'Bayar Penitip', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Operasional Lain', 'Prive / Ambil Owner'];
-  const NON_OPEX = ['Belanja Bahan', 'Bayar Penitip', 'Prive / Ambil Owner'];
+  const KAS_KELUAR = ['Belanja Bahan', 'Bayar Penitip', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Peralatan / Aset', 'Operasional Lain', 'Prive / Ambil Owner'];
+  const NON_OPEX = ['Belanja Bahan', 'Bayar Penitip', 'Peralatan / Aset', 'Prive / Ambil Owner'];
   const PINDAH = 'Pindah Dana'; // perpindahan uang antar akun (tunai <-> rekening), bukan pemasukan/biaya
   const KELUAR_RUGI = ['opname', 'rusak', 'pakai']; // jenis mutasi yang dihitung sebagai selisih/rugi stok; 'retur' tidak
   const NAV = [
@@ -724,10 +724,17 @@
     const tx = (await byRange('trx', kasFrom, kasTo)).filter(okTrx), jual = sum(tx, 'total'), op = ok.filter(k => !isPindah(k));
     const masuk = sum(op.filter(k => k.jenis === 'masuk'), 'jumlah'), keluar = sum(op.filter(k => k.jenis === 'keluar'), 'jumlah'), net = jual + masuk - keluar;
     const arus = m => { const t = m === 'Tunai', ks = ok.filter(k => (k.metode === 'Tunai') === t); return sum(tx.filter(x => (x.metode === 'Tunai') === t), 'total') + sum(ks.filter(k => k.jenis === 'masuk'), 'jumlah') - sum(ks.filter(k => k.jenis === 'keluar'), 'jumlah'); };
-    const aT = arus('Tunai'), aB = arus('Non-tunai');
+    const aT = arus('Tunai'), aB = arus('Non-tunai'), sw = cfg().saldo;
+    let saldoHtml = '';
+    if (sw && sw.tgl) {
+      const tx2 = (await byRange('trx', sw.tgl, todayKey())).filter(okTrx), ks2 = (await byRange('kas', sw.tgl, todayKey())).filter(okKas);
+      const now = m => { const t = m === 'Tunai', ks = ks2.filter(k => (k.metode === 'Tunai') === t); return sum(tx2.filter(x => (x.metode === 'Tunai') === t), 'total') + sum(ks.filter(k => k.jenis === 'masuk'), 'jumlah') - sum(ks.filter(k => k.jenis === 'keluar'), 'jumlah'); };
+      const sT = num(sw.tunai) + now('Tunai'), sB = num(sw.bank) + now('Non-tunai');
+      saldoHtml = '<div class="stats">' + stat('Saldo Tunai sekarang', rp(sT), sT >= 0 ? 'ok' : 'red') + stat('Saldo ' + esc(bankNama()) + ' sekarang', rp(sB), sB >= 0 ? 'ok' : 'red') + '</div><p class="muted small">Dihitung dari saldo awal ' + esc(fdate(sw.tgl)) + ' (Setelan) + semua penjualan &amp; kas sejak tanggal itu.</p>';
+    }
     return '<header class="ph"><h2 class="script">Kas</h2><input type="date" class="inp auto" value="' + kasFrom + '" data-change="kas-from"><span>s/d</span><input type="date" class="inp auto" value="' + kasTo + '" data-change="kas-to">' + btns + '</header>' +
       '<div class="stats">' + stat('Penjualan (otomatis)', rp(jual)) + stat('Kas masuk lain', rp(masuk)) + stat('Kas keluar', rp(keluar), 'red') + stat('Arus kas bersih', rp(net), net >= 0 ? 'ok' : 'red') + '</div>' +
-      '<div class="stats">' + stat('Akun Tunai (bersih)', rp(aT), aT >= 0 ? '' : 'red') + stat('Akun ' + esc(bankNama()) + ' (bersih)', rp(aB), aB >= 0 ? '' : 'red') + '</div>' +
+      saldoHtml + '<div class="stats">' + stat('Akun Tunai (bersih)', rp(aT), aT >= 0 ? '' : 'red') + stat('Akun ' + esc(bankNama()) + ' (bersih)', rp(aB), aB >= 0 ? '' : 'red') + '</div>' +
       '<div class="card"><table class="tbl">' + head + '<tbody>' + (list.map(k => kasRow(k, true)).join('') || '<tr><td colspan="8" class="muted center pad">Belum ada catatan kas di periode ini.</td></tr>') + '</tbody></table></div>' +
       '<p class="note">Penjualan tunai masuk ke akun <b>Tunai</b>, penjualan QRIS &amp; transfer masuk ke akun <b>' + esc(bankNama()) + '</b> — otomatis. Setor tunai ke bank atau tarik tunai dicatat lewat <b>Pindah dana</b> (tidak dihitung sebagai pemasukan/biaya). Catatan kas tidak bisa dihapus — hanya dibatalkan dengan alasan.</p>';
   }
@@ -742,6 +749,12 @@
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
   }
 
+  function saldoFrom(fd) {
+    const t = String(fd.get('saldoTgl') || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return null;
+    if (t > todayKey()) throw new Error('Tanggal saldo awal tidak boleh di masa depan.');
+    return { tgl: t, tunai: Math.max(0, Math.round(num(fd.get('saldoTunai')))), bank: Math.max(0, Math.round(num(fd.get('saldoBank')))) };
+  }
   function kasPindahModal() {
     openModal('<form data-form="kas-pindah"><h3>Pindah Dana</h3><p class="muted small">Untuk setor uang laci ke rekening, atau tarik tunai dari rekening untuk laci. Tidak dihitung sebagai pemasukan atau biaya.</p>' +
       '<label class="lbl">Arah</label><select class="inp" name="arah"><option value="t2b">Tunai → ' + esc(bankNama()) + ' (setor)</option><option value="b2t">' + esc(bankNama()) + ' → Tunai (tarik tunai)</option></select>' +
@@ -978,7 +991,7 @@
       '<div class="card"><h3>Laba Rugi (perkiraan)</h3><table class="tbl compact"><tr><td>Penjualan bersih</td><td class="num">' + rp(omzet) + '</td></tr><tr><td>HPP (modal bahan terjual)</td><td class="num">-' + rp(hpp) + '</td></tr>' +
       '<tr class="b"><td>Laba kotor</td><td class="num">' + rp(kotor) + '</td></tr><tr><td>Biaya operasional (gaji, listrik, sewa, gas, dll)</td><td class="num">-' + rp(opex) + '</td></tr>' +
       '<tr><td>Selisih stok (opname, rusak, dipakai sendiri)</td><td class="num">' + rp(opn) + '</td></tr><tr class="b big"><td>Laba bersih</td><td class="num ' + (bersih >= 0 ? 'ok-text' : 'red-text') + '">' + rp(bersih) + '</td></tr></table>' +
-      '<p class="muted small pad-x">"Belanja Bahan" dan "Bayar Penitip" tidak dihitung lagi sebagai biaya karena sudah masuk lewat HPP. "Prive / Ambil Owner" juga bukan biaya. Barang yang diretur ke penitip tidak dihitung rugi.</p></div>' +
+      '<p class="muted small pad-x">"Belanja Bahan" dan "Bayar Penitip" tidak dihitung lagi sebagai biaya karena sudah masuk lewat HPP. "Peralatan / Aset" (mesin kopi, timbangan, dll) dan "Prive / Ambil Owner" juga bukan biaya bulanan. Barang yang diretur ke penitip tidak dihitung rugi.</p></div>' +
       '<div class="card"><h3>Penjualan per Menu</h3><table class="tbl"><thead><tr><th class="num">#</th><th>Menu</th><th class="num">Terjual</th><th class="num">Harga rata-rata</th><th class="num">Omzet</th><th class="num">Modal</th><th class="num">Untung kotor</th><th class="num">Margin</th></tr></thead><tbody>' +
       (menuRows || '<tr><td colspan="8" class="muted center pad">Belum ada penjualan di periode ini.</td></tr>') + '</tbody></table>' +
       '<p class="muted small pad-x">Omzet per menu dihitung sebelum diskon (total diskon periode ini: ' + rp(diskon) + '). "Cup" hanya menghitung kategori: ' + esc(cupKatList().join(', ') || '-') + ' (atur di Setelan).</p></div>' +
@@ -1050,6 +1063,10 @@
       '<label class="lbl">Tulisan bawah struk</label><input class="inp" name="footer" maxlength="80" value="' + esc(c.footer || '') + '">' +
       '<label class="lbl">Nama akun rekening (QRIS &amp; transfer masuk ke sini)</label><input class="inp" name="bank" maxlength="40" placeholder="Rekening BRI" value="' + esc(c.bank || '') + '">' +
       '<p class="muted small">Cukup nama singkat, cth "Rekening BRI". Tidak perlu menulis nomor rekening lengkap.</p>' +
+      '<h3 class="mt">Saldo awal akun kas</h3><p class="muted small">Isi uang yang benar-benar ada pada awal tanggal ini. Aplikasi lalu menghitung saldo sekarang di halaman Kas.</p>' +
+      '<div class="grid2"><div><label class="lbl">Per tanggal (awal hari)</label><input class="inp" type="date" name="saldoTgl" max="' + todayKey() + '" value="' + esc((c.saldo && c.saldo.tgl) || '') + '"></div><div></div>' +
+      '<div><label class="lbl">Saldo Tunai (Rp)</label><input class="inp" type="number" name="saldoTunai" min="0" step="1" inputmode="numeric" value="' + ((c.saldo && c.saldo.tgl) ? num(c.saldo.tunai) : '') + '"></div>' +
+      '<div><label class="lbl">Saldo ' + esc(bankNama()) + ' (Rp)</label><input class="inp" type="number" name="saldoBank" min="0" step="1" inputmode="numeric" value="' + ((c.saldo && c.saldo.tgl) ? num(c.saldo.bank) : '') + '"></div></div>' +
       '<label class="lbl">Batas diskon kasir tanpa PIN owner (%)</label><input class="inp" type="number" name="maxDiskon" min="0" max="100" step="1" value="' + maxDisc() + '">' +
       '<label class="check"><input type="checkbox" name="printer"' + (c.printer ? ' checked' : '') + '> Pakai printer struk (tampilkan tombol Cetak)</label>' +
       '<h3 class="mt">Program stamp pelanggan</h3><label class="check"><input type="checkbox" name="memAktif"' + (memberCfg().aktif ? ' checked' : '') + '> Aktif</label>' +
@@ -1687,7 +1704,7 @@
       requireOwner();
       const usaha = str(fd.get('usaha'), 50); if (!usaha) throw new Error('Nama usaha wajib diisi.');
       const md = Math.min(100, Math.max(0, Math.round(num(fd.get('maxDiskon')))));
-      await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), bank: str(fd.get('bank'), 40), maxDiskon: md, printer: !!fd.get('printer'),
+      await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), bank: str(fd.get('bank'), 40), saldo: saldoFrom(fd), maxDiskon: md, printer: !!fd.get('printer'),
         member: { aktif: !!fd.get('memAktif'), target: Math.min(50, Math.max(1, Math.round(num(fd.get('memTarget')) || 5))), pct: Math.min(100, Math.max(1, Math.round(num(fd.get('memPct')) || 50))),
           cupKats: fd.get('memKatSet') ? fd.getAll('memKat').map(k => str(k, 30)).filter(k => catOrder().indexOf(k) >= 0) : memberCfg().cupKats } })]]);
       renderMain(); toast('Setelan disimpan', 'ok');
