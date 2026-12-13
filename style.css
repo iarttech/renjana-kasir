@@ -278,3 +278,5 @@ progress::-moz-progress-bar{background:var(--daun);border-radius:6px}
 .member-new{border-top:1.5px dashed var(--garis);padding-top:8px;margin-top:6px}
 .member-new h4{margin:8px 0 0;font-size:16px}
 .searchbox.auto-w{flex:0 1 320px}
+.kat-checks{display:flex;flex-wrap:wrap;gap:4px 18px}
+.kat-checks .check{margin-top:4px}

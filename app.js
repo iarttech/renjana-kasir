@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.7.0';
+  const APP_VER = '1.7.1';
   const DB_NAME = 'renjana-kasir', DB_VER = 3;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -193,8 +193,11 @@
   function lowStock() { return S.bahan.filter(b => !b.noStok && num(b.stok) <= num(b.min)); }
   function openShift() { return S.shift.find(s => s.status === 'open'); }
   /* ---------- program stamp pelanggan ---------- */
-  function memberCfg() { const c = cfg().member || {}; return { aktif: c.aktif !== false, target: Math.max(1, Math.round(num(c.target) || 5)), pct: Math.min(100, Math.max(1, num(c.pct) || 50)) }; }
-  function isCupKat(k) { return !isAddon(k) && !/^(snack|makanan|food|waffle|cemilan|camilan)$/i.test(String(k || '').trim()); }
+  function memberCfg() { const c = cfg().member || {}; return { aktif: c.aktif !== false, target: Math.max(1, Math.round(num(c.target) || 5)), pct: Math.min(100, Math.max(1, num(c.pct) || 50)), cupKats: Array.isArray(c.cupKats) ? c.cupKats.map(String) : null }; }
+  function isCupKatDefault(k) { return !isAddon(k) && !/^(snack|makanan|food|waffle|cemilan|camilan|roti|dessert|makanan ringan)$/i.test(String(k || '').trim()); }
+  // Kategori yang dihitung sebagai "cup" (dapat stamp, ikut "Cup terjual"): dipilih owner di Setelan.
+  function isCupKat(k) { const ck = memberCfg().cupKats; return ck ? ck.indexOf(String(k || 'Lainnya')) >= 0 : isCupKatDefault(k); }
+  function cupKatList() { return catOrder().filter(isCupKat); }
   function menuKat(id) { const m = S.menu.find(x => x.id === id); return m ? (m.kategori || 'Lainnya') : 'Lainnya'; }
   function pelById(id) { return id ? S.pelanggan.find(p => p.id === id) : null; }
   function vAvail(p) { return p ? Math.max(0, Math.floor(num(p.cups) / memberCfg().target) - num(p.vUsed)) : 0; }
@@ -678,7 +681,7 @@
     const mc = memberCfg(), totVa = S.pelanggan.reduce((x, p) => x + vAvail(p), 0);
     return '<header class="ph"><h2 class="script">Pelanggan</h2><label class="searchbox auto-w">' + ic('search') + '<input class="inp" type="search" placeholder="Cari nama / no. HP…" aria-label="Cari pelanggan" data-input="mem-page-search" value="' + esc(memSearch) + '"></label>' +
       '<button class="btn primary" data-act="member-add">Pelanggan baru</button></header>' +
-      (mc.aktif ? '<p class="note">Program stamp: setiap <b>' + mc.target + ' cup minuman</b> = 1 voucher <b>potongan ' + mc.pct + '% untuk 1 cup</b> di pesanan berikutnya. Snack dan menu Tambahan tidak dihitung.</p>'
+      (mc.aktif ? '<p class="note">Program stamp: setiap <b>' + mc.target + ' cup minuman</b> = 1 voucher <b>potongan ' + mc.pct + '% untuk 1 cup</b> di pesanan berikutnya. Yang dihitung hanya kategori <b>' + esc(cupKatList().join(', ') || '-') + '</b>; makanan dan tambahan tidak dapat stamp.</p>'
         : '<div class="warn-banner">Program stamp pelanggan sedang nonaktif. Owner bisa menyalakannya di Setelan.</div>') +
       '<div class="stats">' + stat('Jumlah pelanggan', S.pelanggan.length) + stat('Total cup member', S.pelanggan.reduce((x, p) => x + num(p.cups), 0)) + stat('Voucher siap dipakai', totVa, totVa ? 'ok' : '') + stat('Voucher sudah dipakai', sum(S.pelanggan, 'vUsed')) + '</div>' +
       '<div class="card"><table class="tbl"><thead><tr><th>Nama</th><th>No. HP</th><th class="num">Total cup</th><th>Stamp</th><th>Voucher</th><th class="num">Terpakai</th><th class="num">Kunjungan</th><th>Terakhir datang</th></tr></thead><tbody id="mem-tbody">' + memRows() + '</tbody></table></div>' +
@@ -856,10 +859,10 @@
         const kat = katOf(i), q = num(i.qty);
         const o = byMenu[i.nama] || (byMenu[i.nama] = { nama: i.nama, kat, q: 0, v: 0, h: 0 });
         o.q += q; o.v += q * num(i.harga); o.h += q * num(i.hpp);
-        if (!isAddon(kat)) { D.cup += q; H.cup += q; }
+        if (isCupKat(kat)) { D.cup += q; H.cup += q; }
       });
     });
-    const rows = Object.values(byMenu), cups = rows.filter(r => !isAddon(r.kat)), adds = rows.filter(r => isAddon(r.kat));
+    const rows = Object.values(byMenu), cups = rows.filter(r => isCupKat(r.kat)), adds = rows.filter(r => !isCupKat(r.kat));
     return { rows, byDay, byHour, cupQty: sum(cups, 'q'), cupOmzet: sum(cups, 'v'), cupHpp: sum(cups, 'h'), addQty: sum(adds, 'q'), addOmzet: sum(adds, 'v') };
   }
   async function pageLaporan() {
@@ -898,7 +901,7 @@
 
     return backupBanner() + '<header class="ph"><h2 class="script">Laporan</h2>' + P.map(p => '<button class="chip" data-act="r-preset" data-p="' + p[0] + '">' + p[1] + '</button>').join('') +
       '<input type="date" class="inp auto" value="' + rFrom + '" data-change="r-from"><span>s/d</span><input type="date" class="inp auto" value="' + rTo + '" data-change="r-to"></header>' +
-      '<div class="stats">' + stat('Penjualan bersih', rp(omzet)) + stat('Jumlah transaksi', ok.length) + stat('Cup terjual', B.cupQty + (B.addQty ? ' <small class="muted">+ ' + B.addQty + ' tambahan</small>' : '')) + stat('Rata-rata / transaksi', rp(ok.length ? omzet / ok.length : 0)) + '</div>' +
+      '<div class="stats">' + stat('Penjualan bersih', rp(omzet)) + stat('Jumlah transaksi', ok.length) + stat('Cup terjual', B.cupQty + (B.addQty ? ' <small class="muted">+ ' + B.addQty + ' makanan/tambahan</small>' : '')) + stat('Rata-rata / transaksi', rp(ok.length ? omzet / ok.length : 0)) + '</div>' +
       '<div class="stats">' + stat('Harga rata-rata / cup', rp(cupAvg)) + stat('Modal rata-rata / cup', rp(cupHppAvg)) + stat('Untung kotor rata-rata / cup', rp(cupAvg - cupHppAvg), 'ok') + stat('Cup per transaksi', ok.length ? (Math.round(B.cupQty / ok.length * 10) / 10).toLocaleString('id-ID') : '-') + '</div>' +
       '<div class="card"><h3>Laba Rugi (perkiraan)</h3><table class="tbl compact"><tr><td>Penjualan bersih</td><td class="num">' + rp(omzet) + '</td></tr><tr><td>HPP (modal bahan terjual)</td><td class="num">-' + rp(hpp) + '</td></tr>' +
       '<tr class="b"><td>Laba kotor</td><td class="num">' + rp(kotor) + '</td></tr><tr><td>Biaya operasional (gaji, listrik, sewa, gas, dll)</td><td class="num">-' + rp(opex) + '</td></tr>' +
@@ -906,7 +909,7 @@
       '<p class="muted small pad-x">"Belanja Bahan" tidak dihitung lagi sebagai biaya karena sudah masuk lewat HPP. "Prive / Ambil Owner" juga bukan biaya.</p></div>' +
       '<div class="card"><h3>Penjualan per Menu</h3><table class="tbl"><thead><tr><th class="num">#</th><th>Menu</th><th class="num">Terjual</th><th class="num">Harga rata-rata</th><th class="num">Omzet</th><th class="num">Modal</th><th class="num">Untung kotor</th><th class="num">Margin</th></tr></thead><tbody>' +
       (menuRows || '<tr><td colspan="8" class="muted center pad">Belum ada penjualan di periode ini.</td></tr>') + '</tbody></table>' +
-      '<p class="muted small pad-x">Omzet per menu dihitung sebelum diskon (total diskon periode ini: ' + rp(diskon) + '). "Cup" tidak termasuk menu kategori Tambahan.</p></div>' +
+      '<p class="muted small pad-x">Omzet per menu dihitung sebelum diskon (total diskon periode ini: ' + rp(diskon) + '). "Cup" hanya menghitung kategori: ' + esc(cupKatList().join(', ') || '-') + ' (atur di Setelan).</p></div>' +
       '<div class="two-col"><div class="card"><h3>Per Kategori</h3><table class="tbl"><thead><tr><th>Kategori</th><th class="num">Terjual</th><th class="num">Porsi</th><th class="num">Omzet</th><th class="num">Untung kotor</th></tr></thead><tbody>' +
       (katSum.filter(k => k.q).map(k => '<tr><td>' + esc(k.c) + '</td><td class="num"><b>' + k.q + '</b></td><td class="num">' + pct(k.q, katTotal) + '</td><td class="num">' + rp(k.v) + '</td><td class="num">' + rp(k.v - k.h) + '</td></tr>').join('') || '<tr><td colspan="5" class="muted center">-</td></tr>') + '</tbody></table></div>' +
       '<div class="card"><h3>Jam Ramai</h3>' + (hours.length ? '<p class="muted small pad-x">Paling ramai: <b>' + pad(peak) + '.00–' + pad(peak) + '.59</b> (' + B.byHour[peak].cup + ' cup)</p>' : '') + '<table class="tbl compact"><tbody>' +
@@ -976,6 +979,8 @@
       '<label class="lbl">Batas diskon kasir tanpa PIN owner (%)</label><input class="inp" type="number" name="maxDiskon" min="0" max="100" step="1" value="' + maxDisc() + '">' +
       '<label class="check"><input type="checkbox" name="printer"' + (c.printer ? ' checked' : '') + '> Pakai printer struk (tampilkan tombol Cetak)</label>' +
       '<h3 class="mt">Program stamp pelanggan</h3><label class="check"><input type="checkbox" name="memAktif"' + (memberCfg().aktif ? ' checked' : '') + '> Aktif</label>' +
+      '<input type="hidden" name="memKatSet" value="1"><label class="lbl">Kategori yang dihitung sebagai cup (dapat stamp &amp; bisa dipotong voucher)</label><div class="kat-checks">' +
+      catOrder().map(k => '<label class="check"><input type="checkbox" name="memKat" value="' + esc(k) + '"' + (isCupKat(k) ? ' checked' : '') + '> ' + esc(k) + '</label>').join('') + '</div>' +
       '<div class="grid2"><div><label class="lbl">Jumlah cup untuk 1 voucher</label><input class="inp" type="number" name="memTarget" min="1" max="50" step="1" value="' + memberCfg().target + '"></div>' +
       '<div><label class="lbl">Potongan voucher untuk 1 cup (%)</label><input class="inp" type="number" name="memPct" min="1" max="100" step="1" value="' + memberCfg().pct + '"></div></div>' +
       '<button class="btn primary mt">Simpan Setelan</button></form>' +
@@ -1530,7 +1535,8 @@
       const usaha = str(fd.get('usaha'), 50); if (!usaha) throw new Error('Nama usaha wajib diisi.');
       const md = Math.min(100, Math.max(0, Math.round(num(fd.get('maxDiskon')))));
       await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), maxDiskon: md, printer: !!fd.get('printer'),
-        member: { aktif: !!fd.get('memAktif'), target: Math.min(50, Math.max(1, Math.round(num(fd.get('memTarget')) || 5))), pct: Math.min(100, Math.max(1, Math.round(num(fd.get('memPct')) || 50))) } })]]);
+        member: { aktif: !!fd.get('memAktif'), target: Math.min(50, Math.max(1, Math.round(num(fd.get('memTarget')) || 5))), pct: Math.min(100, Math.max(1, Math.round(num(fd.get('memPct')) || 50))),
+          cupKats: fd.get('memKatSet') ? fd.getAll('memKat').map(k => str(k, 30)).filter(k => catOrder().indexOf(k) >= 0) : memberCfg().cupKats } })]]);
       renderMain(); toast('Setelan disimpan', 'ok');
     },
     async 'user-save'(f, fd) {
