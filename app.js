@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.8.0';
+  const APP_VER = '1.9.0';
   const DB_NAME = 'renjana-kasir', DB_VER = 3;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -13,6 +13,7 @@
   const KAS_MASUK = ['Modal Tambahan', 'Pendapatan Lain', 'Lainnya'];
   const KAS_KELUAR = ['Belanja Bahan', 'Bayar Penitip', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Operasional Lain', 'Prive / Ambil Owner'];
   const NON_OPEX = ['Belanja Bahan', 'Bayar Penitip', 'Prive / Ambil Owner'];
+  const PINDAH = 'Pindah Dana'; // perpindahan uang antar akun (tunai <-> rekening), bukan pemasukan/biaya
   const KELUAR_RUGI = ['opname', 'rusak', 'pakai']; // jenis mutasi yang dihitung sebagai selisih/rugi stok; 'retur' tidak
   const NAV = [
     ['kasir', 'Kasir', 'cup', 'all'], ['trx', 'Transaksi', 'receipt', 'all'], ['member', 'Pelanggan', 'users', 'all'], ['kas', 'Kas', 'cash', 'all'], ['stok', 'Stok', 'box', 'all'],
@@ -181,6 +182,11 @@
 
   /* ---------- data helper ---------- */
   function cfg() { return S.meta.config || { usaha: 'Renjana Coffee' }; }
+  // Dua akun kas: 'Tunai' (laci) dan rekening bank (QRIS & transfer masuk ke sini). Nama rekening diatur di Setelan, disimpan di tablet saja.
+  function bankNama() { return cfg().bank || 'Rekening BRI'; }
+  function akunLbl(m) { return m === 'Tunai' ? 'Tunai' : bankNama(); }
+  function akunOpts(sel) { return '<option value="Tunai"' + (sel === 'Tunai' ? ' selected' : '') + '>Tunai (laci kasir)</option><option value="Non-tunai"' + (sel !== 'Tunai' ? ' selected' : '') + '>' + esc(bankNama()) + ' (QRIS / transfer)</option>'; }
+  function isPindah(k) { return k.kategori === PINDAH; }
   function maxDisc() { const v = cfg().maxDiskon; return v == null ? 10 : num(v); }
   function bahanById(id) { return S.bahan.find(b => b.id === id); }
   function bahanSorted() { return S.bahan.slice().sort(byName); }
@@ -699,13 +705,13 @@
   /* ---------- KAS ---------- */
   function kasRow(k, own) {
     const batal = k.status === 'batal';
-    return '<tr class="' + (batal ? 'void' : '') + '"><td>' + esc(fdt(k.ts)) + '</td><td>' + (k.jenis === 'masuk' ? '<span class="badge green">Masuk</span>' : '<span class="badge red">Keluar</span>') + '</td><td>' + esc(k.kategori) + '</td><td>' + esc(k.ket) +
-      (batal ? '<br><small class="err-text">Dibatalkan ' + esc(k.batalBy) + ': ' + esc(k.batalReason) + '</small>' : '') + '</td><td>' + esc(k.metode === 'Tunai' ? 'Tunai (laci)' : 'Di luar laci') + '</td><td>' + esc(k.userNama) + '</td><td class="num">' + (k.jenis === 'keluar' ? '-' : '') + rp(k.jumlah) + '</td>' +
+    return '<tr class="' + (batal ? 'void' : '') + '"><td>' + esc(fdt(k.ts)) + '</td><td>' + (isPindah(k) ? '<span class="badge">Pindah</span>' : k.jenis === 'masuk' ? '<span class="badge green">Masuk</span>' : '<span class="badge red">Keluar</span>') + '</td><td>' + esc(k.kategori) + '</td><td>' + esc(k.ket) +
+      (batal ? '<br><small class="err-text">Dibatalkan ' + esc(k.batalBy) + ': ' + esc(k.batalReason) + '</small>' : '') + '</td><td>' + esc(akunLbl(k.metode)) + '</td><td>' + esc(k.userNama) + '</td><td class="num">' + (k.jenis === 'keluar' ? '-' : '') + rp(k.jumlah) + '</td>' +
       (own ? '<td>' + (batal ? '' : '<button class="link danger" data-act="kas-batal" data-id="' + esc(k.id) + '">Batalkan</button>') + '</td>' : '') + '</tr>';
   }
   async function pageKas() {
-    const own = isOwner(), btns = '<button class="btn" data-act="kas-new" data-j="masuk">Kas masuk</button><button class="btn primary" data-act="kas-new" data-j="keluar">Kas keluar</button>';
-    const head = '<thead><tr><th>Waktu</th><th>Jenis</th><th>Kategori</th><th>Keterangan</th><th>Sumber</th><th>Oleh</th><th class="num">Jumlah</th>' + (own ? '<th></th>' : '') + '</tr></thead>';
+    const own = isOwner(), btns = (own ? '<button class="btn" data-act="kas-pindah">Pindah dana</button>' : '') + '<button class="btn" data-act="kas-new" data-j="masuk">Kas masuk</button><button class="btn primary" data-act="kas-new" data-j="keluar">Kas keluar</button>';
+    const head = '<thead><tr><th>Waktu</th><th>Jenis</th><th>Kategori</th><th>Keterangan</th><th>Akun</th><th>Oleh</th><th class="num">Jumlah</th>' + (own ? '<th></th>' : '') + '</tr></thead>';
     if (!own) {
       const sh = openShift();
       if (!sh) return '<header class="ph"><h2 class="script">Kas</h2></header><div class="empty-state"><p class="muted">Buka shift dulu untuk mencatat kas.</p></div>';
@@ -715,21 +721,40 @@
         '<p class="note">Catat setiap uang yang diambil dari / dimasukkan ke laci (cth: beli es batu, gas). Catatan yang salah hanya bisa dibatalkan owner.</p>';
     }
     const list = (await byRange('kas', kasFrom, kasTo)).sort((x, y) => y.ts - x.ts), ok = list.filter(okKas);
-    const jual = sum((await byRange('trx', kasFrom, kasTo)).filter(okTrx), 'total');
-    const masuk = sum(ok.filter(k => k.jenis === 'masuk'), 'jumlah'), keluar = sum(ok.filter(k => k.jenis === 'keluar'), 'jumlah'), net = jual + masuk - keluar;
+    const tx = (await byRange('trx', kasFrom, kasTo)).filter(okTrx), jual = sum(tx, 'total'), op = ok.filter(k => !isPindah(k));
+    const masuk = sum(op.filter(k => k.jenis === 'masuk'), 'jumlah'), keluar = sum(op.filter(k => k.jenis === 'keluar'), 'jumlah'), net = jual + masuk - keluar;
+    const arus = m => { const t = m === 'Tunai', ks = ok.filter(k => (k.metode === 'Tunai') === t); return sum(tx.filter(x => (x.metode === 'Tunai') === t), 'total') + sum(ks.filter(k => k.jenis === 'masuk'), 'jumlah') - sum(ks.filter(k => k.jenis === 'keluar'), 'jumlah'); };
+    const aT = arus('Tunai'), aB = arus('Non-tunai');
     return '<header class="ph"><h2 class="script">Kas</h2><input type="date" class="inp auto" value="' + kasFrom + '" data-change="kas-from"><span>s/d</span><input type="date" class="inp auto" value="' + kasTo + '" data-change="kas-to">' + btns + '</header>' +
       '<div class="stats">' + stat('Penjualan (otomatis)', rp(jual)) + stat('Kas masuk lain', rp(masuk)) + stat('Kas keluar', rp(keluar), 'red') + stat('Arus kas bersih', rp(net), net >= 0 ? 'ok' : 'red') + '</div>' +
+      '<div class="stats">' + stat('Akun Tunai (bersih)', rp(aT), aT >= 0 ? '' : 'red') + stat('Akun ' + esc(bankNama()) + ' (bersih)', rp(aB), aB >= 0 ? '' : 'red') + '</div>' +
       '<div class="card"><table class="tbl">' + head + '<tbody>' + (list.map(k => kasRow(k, true)).join('') || '<tr><td colspan="8" class="muted center pad">Belum ada catatan kas di periode ini.</td></tr>') + '</tbody></table></div>' +
-      '<p class="note">Penjualan dari kasir masuk otomatis. Catatan kas tidak bisa dihapus — hanya dibatalkan dengan alasan, supaya jejaknya tetap ada.</p>';
+      '<p class="note">Penjualan tunai masuk ke akun <b>Tunai</b>, penjualan QRIS &amp; transfer masuk ke akun <b>' + esc(bankNama()) + '</b> — otomatis. Setor tunai ke bank atau tarik tunai dicatat lewat <b>Pindah dana</b> (tidak dihitung sebagai pemasukan/biaya). Catatan kas tidak bisa dihapus — hanya dibatalkan dengan alasan.</p>';
   }
   function kasModal(jenis) {
     const cats = jenis === 'masuk' ? KAS_MASUK : KAS_KELUAR;
     openModal('<form data-form="kas-save"><h3>' + (jenis === 'masuk' ? 'Kas Masuk' : 'Kas Keluar') + '</h3><input type="hidden" name="jenis" value="' + jenis + '">' +
       '<label class="lbl">Kategori</label><select class="inp" name="kategori">' + cats.map(c => '<option>' + esc(c) + '</option>').join('') + '</select>' +
       '<label class="lbl">Jumlah (Rp)</label><input class="inp lg" type="number" name="jumlah" min="1" step="1" inputmode="numeric" required autofocus>' +
-      '<label class="lbl">Sumber / tujuan uang</label><select class="inp" name="metode"><option value="Tunai">Tunai (laci kasir)</option><option value="Non-tunai">Di luar laci (transfer / uang owner)</option></select>' +
+      '<label class="lbl">Akun (uang ' + (jenis === 'masuk' ? 'masuk ke' : 'keluar dari') + ')</label><select class="inp" name="metode">' + akunOpts('Tunai') + '</select>' +
+      (isOwner() ? '<label class="lbl">Tanggal</label><input class="inp" type="date" name="tgl" value="' + todayKey() + '" max="' + todayKey() + '"><p class="muted small">Ganti tanggal bila mencatat pengeluaran yang terlewat.</p>' : '') +
       '<label class="lbl">Keterangan</label><input class="inp" name="ket" maxlength="100" placeholder="cth: beli gas 3kg">' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
+  }
+
+  function kasPindahModal() {
+    openModal('<form data-form="kas-pindah"><h3>Pindah Dana</h3><p class="muted small">Untuk setor uang laci ke rekening, atau tarik tunai dari rekening untuk laci. Tidak dihitung sebagai pemasukan atau biaya.</p>' +
+      '<label class="lbl">Arah</label><select class="inp" name="arah"><option value="t2b">Tunai → ' + esc(bankNama()) + ' (setor)</option><option value="b2t">' + esc(bankNama()) + ' → Tunai (tarik tunai)</option></select>' +
+      '<label class="lbl">Jumlah (Rp)</label><input class="inp lg" type="number" name="jumlah" min="1" step="1" inputmode="numeric" required>' +
+      '<label class="lbl">Tanggal</label><input class="inp" type="date" name="tgl" value="' + todayKey() + '" max="' + todayKey() + '">' +
+      '<label class="lbl">Keterangan</label><input class="inp" name="ket" maxlength="100" placeholder="cth: setor omzet minggu ini">' +
+      '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
+  }
+  // Waktu catatan kas: hari ini = sekarang; tanggal lain (khusus owner) = jam 12.00 hari itu.
+  function kasTs(tgl) {
+    if (!tgl || tgl === todayKey() || !/^\d{4}-\d{2}-\d{2}$/.test(tgl)) return { ts: Date.now(), now: true };
+    const d = new Date(tgl + 'T12:00:00'); if (isNaN(d) || d.getTime() > Date.now()) throw new Error('Tanggal tidak valid.');
+    return { ts: d.getTime(), now: false };
   }
 
   /* ---------- STOK ---------- */
@@ -771,7 +796,7 @@
       '<div><label class="lbl">Total harga beli (Rp)</label><input class="inp" type="number" name="total" min="0" step="1"></div></div>' +
       '<label class="lbl">Keterangan / supplier</label><input class="inp" name="ket" maxlength="80">' +
       '<label class="check"><input type="checkbox" name="catatKas" checked> Catat juga sebagai Kas Keluar (Belanja Bahan)</label>' +
-      '<select class="inp mt" name="metode"><option value="Non-tunai">Dibayar di luar laci (transfer / uang owner)</option><option value="Tunai">Dibayar dari laci kasir</option></select>' +
+      '<select class="inp mt" name="metode"><option value="Non-tunai">Dibayar dari ' + esc(bankNama()) + ' (transfer / QRIS)</option><option value="Tunai">Dibayar tunai dari laci kasir</option></select>' +
       '<p class="note">Contoh: susu 1 liter × 10 kotak = <b>10000</b> ml, total Rp200.000. Harga per satuan dihitung otomatis (rata-rata).</p>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
   }
@@ -914,7 +939,7 @@
   }
   async function pageLaporan() {
     const ok = (await byRange('trx', rFrom, rTo)).filter(okTrx);
-    const kas = (await byRange('kas', rFrom, rTo)).filter(okKas), kel = kas.filter(k => k.jenis === 'keluar');
+    const kas = (await byRange('kas', rFrom, rTo)).filter(okKas), kel = kas.filter(k => k.jenis === 'keluar' && !isPindah(k));
     const mutR = await byRange('mutasi', rFrom, rTo), opn = sum(mutR.filter(m => KELUAR_RUGI.indexOf(m.jenis) >= 0), 'nilai');
     const omzet = sum(ok, 'total'), hpp = sum(ok, 'hpp'), diskon = sum(ok, 'diskon'), opex = sum(kel.filter(k => NON_OPEX.indexOf(k.kategori) < 0), 'jumlah');
     const kotor = omzet - hpp, bersih = kotor - opex + opn, B = salesBreakdown(ok);
@@ -999,7 +1024,7 @@
       (await byRange('trx', rFrom, rTo)).filter(okTrx).sort((x, y) => x.ts - y.ts).forEach(t => t.items.forEach(i => rows.push([t.no, fdt(t.ts), katOf(i), i.nama, i.qty, i.harga, i.qty * i.harga, i.hpp, i.catatan])));
     } else {
       rows = [['Waktu', 'Status', 'Jenis', 'Kategori', 'Keterangan', 'Sumber', 'Oleh', 'Jumlah']];
-      (await byRange('kas', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(k => rows.push([fdt(k.ts), okKas(k) ? 'OK' : 'BATAL', k.jenis, k.kategori, k.ket, k.metode, k.userNama, k.jenis === 'keluar' ? -k.jumlah : k.jumlah]));
+      (await byRange('kas', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(k => rows.push([fdt(k.ts), okKas(k) ? 'OK' : 'BATAL', k.jenis, k.kategori, k.ket, akunLbl(k.metode), k.userNama, k.jenis === 'keluar' ? -k.jumlah : k.jumlah]));
     }
     download('renjana-' + kind + '-' + rFrom + '_' + rTo + '.csv', new Blob(['﻿' + rows.map(r => r.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   }
@@ -1023,6 +1048,8 @@
       '<label class="lbl">Alamat</label><input class="inp" name="alamat" maxlength="80" value="' + esc(c.alamat || '') + '">' +
       '<label class="lbl">Telepon / WA</label><input class="inp" name="telp" maxlength="20" value="' + esc(c.telp || '') + '">' +
       '<label class="lbl">Tulisan bawah struk</label><input class="inp" name="footer" maxlength="80" value="' + esc(c.footer || '') + '">' +
+      '<label class="lbl">Nama akun rekening (QRIS &amp; transfer masuk ke sini)</label><input class="inp" name="bank" maxlength="40" placeholder="Rekening BRI" value="' + esc(c.bank || '') + '">' +
+      '<p class="muted small">Cukup nama singkat, cth "Rekening BRI". Tidak perlu menulis nomor rekening lengkap.</p>' +
       '<label class="lbl">Batas diskon kasir tanpa PIN owner (%)</label><input class="inp" type="number" name="maxDiskon" min="0" max="100" step="1" value="' + maxDisc() + '">' +
       '<label class="check"><input type="checkbox" name="printer"' + (c.printer ? ' checked' : '') + '> Pakai printer struk (tampilkan tombol Cetak)</label>' +
       '<h3 class="mt">Program stamp pelanggan</h3><label class="check"><input type="checkbox" name="memAktif"' + (memberCfg().aktif ? ' checked' : '') + '> Aktif</label>' +
@@ -1196,6 +1223,13 @@
     harga_bahan: ['harga per satuan', 'harga satuan', 'harga/satuan', 'hpp', 'hpp per satuan', 'harga beli per satuan', 'harga beli', 'modal', 'harga'],
     lacak: ['lacak stok', 'lacak', 'track stok', 'dilacak'],
     qty: ['jumlah', 'takaran', 'qty', 'pemakaian', 'komposisi', 'jumlah pakai', 'takaran per porsi'],
+    tgl: ['tanggal', 'tgl', 'date', 'tanggal transaksi', 'waktu'],
+    kjenis: ['jenis', 'masuk/keluar', 'tipe', 'arus'],
+    kkat: ['kategori', 'kategori kas', 'pos biaya'],
+    kjml: ['jumlah', 'jumlah rp', 'nominal', 'nilai', 'debet'],
+    akun: ['akun', 'sumber', 'sumber dana', 'rekening', 'dibayar dari', 'metode'],
+    ket: ['keterangan', 'ket', 'uraian', 'catatan', 'deskripsi'],
+    toko: ['uang toko', 'toko', 'masukkan', 'import', 'masuk aplikasi'],
   };
   function normH(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9/ ]/g, ' ').replace(/\s+/g, ' ').trim(); }
   function detectFor(rows, type) {
@@ -1203,17 +1237,29 @@
       const h = (rows[r] || []).map(normH), f = k => { for (const x of SYN[k]) { const i = h.indexOf(x); if (i >= 0) return i; } return -1; };
       if (type === 'resep') { const c = { menu: f('nama_menu'), bahan: f('nama_bahan'), qty: f('qty') }; if (c.menu >= 0 && c.bahan >= 0 && c.qty >= 0) return { hr: r, c, h: rows[r] }; }
       if (type === 'bahan') { const n = f('nama_bahan') >= 0 ? f('nama_bahan') : f('nama'); const c = { nama: n, satuan: f('satuan'), stok: f('stok'), min: f('min'), harga: f('harga_bahan'), lacak: f('lacak') }; if (c.nama >= 0 && c.satuan >= 0) return { hr: r, c, h: rows[r] }; }
+      if (type === 'kas') { const c = { tgl: f('tgl'), jenis: f('kjenis'), kat: f('kkat'), jml: f('kjml'), akun: f('akun'), ket: f('ket'), toko: f('toko') }; if (c.tgl >= 0 && c.jml >= 0 && c.kat >= 0 && f('nama_menu') < 0 && f('nama_bahan') < 0) return { hr: r, c, h: rows[r] }; }
       if (type === 'menu') { const n = f('nama_menu') >= 0 ? f('nama_menu') : f('nama'); const c = { nama: n, kat: f('kategori'), harga: f('harga_jual'), urut: f('urut') }; if (c.nama >= 0 && c.harga >= 0) return { hr: r, c, h: rows[r] }; }
     }
     return null;
   }
-  function autoType(rows) { for (const t of ['resep', 'bahan', 'menu']) if (detectFor(rows, t)) return t; return 'skip'; }
+  // Tanggal dari Excel: angka seri Excel, "dd/mm/yy[yy] [hh:mm[:ss]]" atau "yyyy-mm-dd [hh:mm]".
+  function parseTgl(v) {
+    const s = String(v == null ? '' : v).trim(); let m, d;
+    if (/^\d{5}(\.\d+)?$/.test(s)) { const n = Number(s), base = new Date(1899, 11, 30); d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + Math.floor(n)); d.setMinutes(Math.round((n % 1) * 1440)); }
+    else if ((m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?:[ T,]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?$/))) d = new Date(+m[3] < 100 ? 2000 + +m[3] : +m[3], +m[2] - 1, +m[1], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0);
+    else if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/))) d = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0);
+    if (!d || isNaN(d) || d.getFullYear() < 2020 || d.getTime() > Date.now() + 864e5) return NaN;
+    return d.getTime();
+  }
+  // id tetap dari isi baris, supaya file yang sama tidak tercatat dua kali bila di-import ulang
+  function hashId(s) { let a = 0x811c9dc5, b = 0x9e3779b9; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 2246822519); } return 'imp' + (a >>> 0).toString(36) + (b >>> 0).toString(36); }
+  function autoType(rows) { for (const t of ['resep', 'bahan', 'menu', 'kas']) if (detectFor(rows, t)) return t; return 'skip'; }
   function planImport() {
     const now = Date.now(), sumr = [], mut = [];
     const bMap = new Map(S.bahan.map(b => [b.nama.toLowerCase(), Object.assign({}, b)]));
     const mMap = new Map(S.menu.map(m => [m.nama.toLowerCase(), Object.assign({}, m, { resep: (m.resep || []).slice() })]));
-    const tB = new Set(), tM = new Set(), order = { bahan: 0, menu: 1, resep: 2 };
-    const LBL = { urut: 'Urutan', lacak: 'Lacak stok', nama: 'Nama', satuan: 'Satuan', stok: 'Stok', min: 'Minimum', harga: 'Harga', kat: 'Kategori', menu: 'Menu', bahan: 'Bahan', qty: 'Jumlah' };
+    const tB = new Set(), tM = new Set(), order = { bahan: 0, menu: 1, resep: 2, kas: 3 }, kasOps = [], kasSeen = new Set();
+    const LBL = { tgl: 'Tanggal', jenis: 'Jenis', jml: 'Jumlah', akun: 'Akun', ket: 'Keterangan', toko: 'Uang toko?', urut: 'Urutan', lacak: 'Lacak stok', nama: 'Nama', satuan: 'Satuan', stok: 'Stok', min: 'Minimum', harga: 'Harga', kat: 'Kategori', menu: 'Menu', bahan: 'Bahan', qty: 'Jumlah' };
     imp.sheets.filter(s => s.type !== 'skip').sort((a, b) => order[a.type] - order[b.type]).forEach(sh => {
       const res = { name: sh.name, baru: 0, ubah: 0, lewat: 0, err: [], cols: '' };
       sumr.push(res);
@@ -1253,6 +1299,20 @@
         else { res.baru++; m = { id: uid(), nama, kategori: kat || 'Lainnya', harga, urut: u > 0 ? u : ++nextUrut, aktif: true, resep: [], ts: now }; mMap.set(key, m); }
         tM.add(key);
       });
+      if (sh.type === 'kas') rows.forEach((row, i) => {
+        const raw = row.map(x => String(x == null ? '' : x).trim()); if (!raw.some(Boolean)) return;
+        if (c.toko >= 0 && !/^(ya|y|yes|v|1|true|ok)$/i.test(raw[c.toko])) { res.lewat++; return; } // hanya baris bertanda "Ya"
+        const ts = parseTgl(get(row, c.tgl)); if (isNaN(ts)) return bad(i, 'tanggal "' + str(raw[c.tgl], 20) + '" tidak terbaca');
+        const jml = Math.round(Math.abs(parseNum(get(row, c.jml)))); if (!(jml > 0)) return bad(i, 'jumlah tidak valid');
+        const jv = c.jenis >= 0 ? raw[c.jenis].toLowerCase() : '', jenis = /^(masuk|kredit|in|pemasukan)/.test(jv) ? 'masuk' : 'keluar';
+        const cats = jenis === 'masuk' ? KAS_MASUK : KAS_KELUAR, kv = c.kat >= 0 ? raw[c.kat].toLowerCase() : '';
+        const kat = cats.find(x => x.toLowerCase() === kv) || cats.find(x => kv && x.toLowerCase().indexOf(kv) === 0) || (jenis === 'masuk' ? 'Lainnya' : 'Operasional Lain');
+        const av = c.akun >= 0 ? raw[c.akun].toLowerCase() : '', metode = /tunai|cash|laci/.test(av) && !/non/.test(av) ? 'Tunai' : 'Non-tunai';
+        const ket = str(get(row, c.ket), 100), id = hashId([ts, jenis, jml, ket].join('|'));
+        if (kasSeen.has(id) || (imp.kasIds && imp.kasIds.has(id))) { res.lewat++; return; }
+        kasSeen.add(id); res.baru++;
+        kasOps.push(['kas', { id, ts, jenis, kategori: kat, jumlah: jml, metode, ket, src: 'import', userId: session.id, userNama: session.nama, status: 'ok' }]);
+      });
       if (sh.type === 'resep') {
         const grp = new Map();
         rows.forEach((row, i) => {
@@ -1272,18 +1332,19 @@
     const ops = [];
     tB.forEach(k => ops.push(['bahan', bMap.get(k)]));
     tM.forEach(k => ops.push(['menu', mMap.get(k)]));
+    kasOps.forEach(o => ops.push(o));
     mut.forEach(x => ops.push(['mutasi', { id: uid(), ts: now, bahanId: x.b.id, jenis: x.j, qty: x.qty, nilai: Math.round(x.qty * num(x.b.harga)), ref: 'import', ket: 'Import Excel: ' + str(imp.file, 40), userNama: session.nama }]));
     return { ops, sum: sumr };
   }
   function importStartModal() {
-    openModal('<h3>Import dari Excel</h3><p>Masukkan data <b>bahan/stok</b>, <b>menu & harga</b>, dan <b>resep</b> sekaligus dari file Excel (.xlsx) atau CSV.</p>' +
+    openModal('<h3>Import dari Excel</h3><p>Masukkan data <b>bahan/stok</b>, <b>menu & harga</b>, <b>resep</b>, dan <b>catatan kas</b> sekaligus dari file Excel (.xlsx) atau CSV.</p>' +
       '<ol class="small steps"><li>Sebaiknya pakai template agar judul kolom terbaca otomatis. Judul kolom lain yang mirip (mis. "Nama Produk", "Harga Jual") juga dikenali.</li><li>Pilih file → periksa pratinjau → tekan <b>Import Sekarang</b>.</li><li>Nama yang sudah ada akan <b>diperbarui</b>, nama baru akan <b>ditambahkan</b>. Tidak ada yang dihapus.</li></ol>' +
       '<div class="modal-actions"><a class="btn left" href="templates/template-import-renjana.xlsx" download>Download template</a><button type="button" class="btn" data-act="close">Batal</button>' +
       '<label class="btn primary file-btn">Pilih file Excel<input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-change="import-file" hidden></label></div>');
   }
   function importPreview() {
     const plan = planImport(); imp.plan = plan;
-    const T = [['skip', 'Lewati'], ['bahan', 'Bahan / Stok'], ['menu', 'Menu & Harga'], ['resep', 'Resep']];
+    const T = [['skip', 'Lewati'], ['bahan', 'Bahan / Stok'], ['menu', 'Menu & Harga'], ['resep', 'Resep'], ['kas', 'Catatan Kas']];
     openModal('<form data-form="import"><h3>Pratinjau Import</h3><p class="muted">File: <b>' + esc(imp.file) + '</b></p>' +
       '<div class="card flat"><table class="tbl"><thead><tr><th>Sheet</th><th>Isi sebagai</th><th class="num">Baru</th><th class="num">Diperbarui</th><th class="num">Dilewati</th></tr></thead><tbody>' +
       imp.sheets.map((s, i) => {
@@ -1293,6 +1354,7 @@
           (r && r.cols ? '<tr><td colspan="5" class="small muted">Kolom terbaca: ' + esc(r.cols) + '</td></tr>' : '') +
           (r && r.err.length ? '<tr><td colspan="5" class="small err-text">' + r.err.slice(0, 8).map(esc).join('<br>') + (r.err.length > 8 ? '<br>…dan ' + (r.err.length - 8) + ' lainnya' : '') + '</td></tr>' : '');
       }).join('') + '</tbody></table></div>' +
+      (imp.sheets.some(x => x.type === 'kas') ? '<p class="note">Catatan kas: hanya baris dengan kolom "Uang toko?" = <b>Ya</b> yang dimasukkan. Baris yang sudah pernah di-import otomatis dilewati.</p>' : '') +
       '<p class="note">Stok dari Excel <b>menggantikan</b> stok di aplikasi (tercatat di riwayat stok). Resep di Excel <b>menggantikan</b> resep menu tersebut. Disarankan <b>Download Backup</b> dulu sebelum import.</p>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary"' + (plan.ops.length ? '' : ' disabled') + '>Import Sekarang</button></div></form>', true);
   }
@@ -1348,6 +1410,7 @@
         '<label class="lbl">Alasan</label><input class="inp" name="alasan" required maxlength="100" autofocus placeholder="cth: salah input jumlah">' +
         '<div class="modal-actions"><button type="button" class="btn" data-act="close">Kembali</button><button class="btn danger">Batalkan</button></div></form>');
     },
+    'kas-pindah'() { requireOwner(); kasPindahModal(); },
     'bahan-new'() { requireOwner(); bahanModal(); },
     'bahan-edit'(el) { requireOwner(); bahanModal(el.dataset.id); },
     async 'bahan-del'(el) {
@@ -1483,15 +1546,28 @@
       if (jumlah <= 0) throw new Error('Jumlah harus lebih dari 0.');
       const sh = openShift(); if (!sh && !isOwner()) throw new Error('Buka shift dulu.');
       const cats = jenis === 'masuk' ? KAS_MASUK : KAS_KELUAR, kat = cats.indexOf(fd.get('kategori')) >= 0 ? fd.get('kategori') : cats[cats.length - 1];
-      await commit([['kas', { id: uid(), ts: Date.now(), jenis, kategori: kat, jumlah, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: str(fd.get('ket')), userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]]);
+      const w = isOwner() ? kasTs(String(fd.get('tgl') || '')) : { ts: Date.now(), now: true };
+      await commit([['kas', { id: uid(), ts: w.ts, jenis, kategori: kat, jumlah, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: str(fd.get('ket')), userId: session.id, userNama: session.nama, shiftId: sh && w.now ? sh.id : undefined, status: 'ok' }]]);
       closeModal(); renderMain(); toast('Kas tersimpan', 'ok');
+    },
+    async 'kas-pindah'(f, fd) {
+      requireOwner();
+      const jumlah = Math.round(num(fd.get('jumlah'))); if (jumlah <= 0) throw new Error('Jumlah harus lebih dari 0.');
+      const w = kasTs(String(fd.get('tgl') || '')), sh = openShift(), t2b = fd.get('arah') !== 'b2t', a = uid(), b = uid();
+      const ket = str(fd.get('ket')) || (t2b ? 'Setor tunai ke ' + bankNama() : 'Tarik tunai dari ' + bankNama());
+      const base = { ts: w.ts, kategori: PINDAH, jumlah, ket, userId: session.id, userNama: session.nama, shiftId: sh && w.now ? sh.id : undefined, status: 'ok' };
+      await commit([['kas', Object.assign({ id: a, pair: b, jenis: 'keluar', metode: t2b ? 'Tunai' : 'Non-tunai' }, base)], ['kas', Object.assign({ id: b, pair: a, jenis: 'masuk', metode: t2b ? 'Non-tunai' : 'Tunai' }, base)]]);
+      closeModal(); renderMain(); toast('Pindah dana tersimpan', 'ok');
     },
     async 'kas-batal'(f, fd) {
       requireOwner();
       const k = await getOne('kas', fd.get('id')), alasan = str(fd.get('alasan'));
       if (!k || k.status === 'batal') throw new Error('Catatan tidak ditemukan.');
       if (!alasan) throw new Error('Isi alasan.');
-      await commit([['kas', Object.assign({}, k, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]]);
+      const ops = [['kas', Object.assign({}, k, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]];
+      const pr = k.pair ? await getOne('kas', k.pair) : null; // pindah dana: kedua sisi ikut batal
+      if (pr && pr.status !== 'batal') ops.push(['kas', Object.assign({}, pr, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]);
+      await commit(ops);
       closeModal(); renderMain(); toast('Catatan kas dibatalkan (jejak tetap tersimpan).', 'ok');
     },
     async 'bahan-save'(f, fd) {
@@ -1611,7 +1687,7 @@
       requireOwner();
       const usaha = str(fd.get('usaha'), 50); if (!usaha) throw new Error('Nama usaha wajib diisi.');
       const md = Math.min(100, Math.max(0, Math.round(num(fd.get('maxDiskon')))));
-      await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), maxDiskon: md, printer: !!fd.get('printer'),
+      await commit([['meta', Object.assign({}, cfg(), { id: 'config', usaha, alamat: str(fd.get('alamat'), 80), telp: str(fd.get('telp'), 20), footer: str(fd.get('footer'), 80), bank: str(fd.get('bank'), 40), maxDiskon: md, printer: !!fd.get('printer'),
         member: { aktif: !!fd.get('memAktif'), target: Math.min(50, Math.max(1, Math.round(num(fd.get('memTarget')) || 5))), pct: Math.min(100, Math.max(1, Math.round(num(fd.get('memPct')) || 50))),
           cupKats: fd.get('memKatSet') ? fd.getAll('memKat').map(k => str(k, 30)).filter(k => catOrder().indexOf(k) >= 0) : memberCfg().cupKats } })]]);
       renderMain(); toast('Setelan disimpan', 'ok');
@@ -1693,7 +1769,8 @@
         try {
           const sheets = /\.csv$/.test(name) ? [{ name: 'CSV', rows: parseCsv(new TextDecoder().decode(rd.result)) }] : await readXlsx(rd.result);
           sheets.forEach(s => { s.type = autoType(s.rows); });
-          imp = { file: file.name, sheets }; importPreview();
+          const kasIds = new Set((await idbAll('kas')).map(k => k.id).filter(x => x.indexOf('imp') === 0));
+          imp = { file: file.name, sheets, kasIds }; importPreview();
         } catch (e) { toast(e.message || 'Gagal membaca file.', 'err'); }
       };
       rd.readAsArrayBuffer(file);
