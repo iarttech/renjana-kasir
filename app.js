@@ -4,7 +4,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.9.1';
+  const APP_VER = '1.9.2';
   const DB_NAME = 'renjana-kasir', DB_VER = 3;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -734,7 +734,8 @@
     }
     return '<header class="ph"><h2 class="script">Kas</h2><input type="date" class="inp auto" value="' + kasFrom + '" data-change="kas-from"><span>s/d</span><input type="date" class="inp auto" value="' + kasTo + '" data-change="kas-to">' + btns + '</header>' +
       '<div class="stats">' + stat('Penjualan (otomatis)', rp(jual)) + stat('Kas masuk lain', rp(masuk)) + stat('Kas keluar', rp(keluar), 'red') + stat('Arus kas bersih', rp(net), net >= 0 ? 'ok' : 'red') + '</div>' +
-      saldoHtml + '<div class="stats">' + stat('Akun Tunai (bersih)', rp(aT), aT >= 0 ? '' : 'red') + stat('Akun ' + esc(bankNama()) + ' (bersih)', rp(aB), aB >= 0 ? '' : 'red') + '</div>' +
+      saldoHtml + '<div class="stats">' + stat('Arus Tunai di periode ini', rp(aT), aT >= 0 ? '' : 'red') + stat('Arus ' + esc(bankNama()) + ' di periode ini', rp(aB), aB >= 0 ? '' : 'red') + '</div>' +
+      (saldoHtml ? '' : '<p class="note">Angka di atas adalah <b>arus uang</b> selama tanggal yang dipilih, <b>bukan saldo</b>. Untuk melihat saldo sekarang, isi <b>Setelan → Saldo awal akun kas</b>.</p>') +
       '<div class="card"><table class="tbl">' + head + '<tbody>' + (list.map(k => kasRow(k, true)).join('') || '<tr><td colspan="8" class="muted center pad">Belum ada catatan kas di periode ini.</td></tr>') + '</tbody></table></div>' +
       '<p class="note">Penjualan tunai masuk ke akun <b>Tunai</b>, penjualan QRIS &amp; transfer masuk ke akun <b>' + esc(bankNama()) + '</b> — otomatis. Setor tunai ke bank atau tarik tunai dicatat lewat <b>Pindah dana</b> (tidak dihitung sebagai pemasukan/biaya). Catatan kas tidak bisa dihapus — hanya dibatalkan dengan alasan.</p>';
   }
