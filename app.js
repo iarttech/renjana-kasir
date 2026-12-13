@@ -4,14 +4,14 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.9.2';
+  const APP_VER = '1.10.0';
   const DB_NAME = 'renjana-kasir', DB_VER = 3;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
   const IDX = { trx: ['ts', 'shiftId'], kas: ['ts', 'shiftId'], mutasi: ['ts', 'bahanId', 'ref'] };
   const IDLE_MS = 15 * 60 * 1000;
   const KAS_MASUK = ['Modal Tambahan', 'Pendapatan Lain', 'Lainnya'];
-  const KAS_KELUAR = ['Belanja Bahan', 'Bayar Penitip', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Peralatan / Aset', 'Operasional Lain', 'Prive / Ambil Owner'];
+  const KAS_KELUAR = ['Belanja Bahan', 'Bayar Penitip', 'Gaji / Upah', 'Makan Karyawan', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Peralatan / Aset', 'Operasional Lain', 'Prive / Ambil Owner'];
   const NON_OPEX = ['Belanja Bahan', 'Bayar Penitip', 'Peralatan / Aset', 'Prive / Ambil Owner'];
   const PINDAH = 'Pindah Dana'; // perpindahan uang antar akun (tunai <-> rekening), bukan pemasukan/biaya
   const KELUAR_RUGI = ['opname', 'rusak', 'pakai']; // jenis mutasi yang dihitung sebagai selisih/rugi stok; 'retur' tidak
@@ -187,6 +187,17 @@
   function akunLbl(m) { return m === 'Tunai' ? 'Tunai' : bankNama(); }
   function akunOpts(sel) { return '<option value="Tunai"' + (sel === 'Tunai' ? ' selected' : '') + '>Tunai (laci kasir)</option><option value="Non-tunai"' + (sel !== 'Tunai' ? ' selected' : '') + '>' + esc(bankNama()) + ' (QRIS / transfer)</option>'; }
   function isPindah(k) { return k.kategori === PINDAH; }
+  // Makan karyawan: kategori "Makan Karyawan", atau keterangan berisi makan/mkn (singkatan juga dikenali).
+  const MKN_RE = /(^|[^a-z])(makan|mkn|mkan|maem|mam)([^a-z]|$)/i;
+  function isMakan(k) { return k.jenis === 'keluar' && !isPindah(k) && (k.kategori === 'Makan Karyawan' || (MKN_RE.test(String(k.ket || '')) && ['Belanja Bahan', 'Bayar Penitip', 'Peralatan / Aset', 'Prive / Ambil Owner'].indexOf(k.kategori) < 0)); }
+  function waktuMakan(k) {
+    const t = ' ' + String(k.ket || '').toLowerCase() + ' ';
+    if (/[^a-z](malam|mlm|mlam)[^a-z]/.test(t)) return 'Malam';
+    if (/[^a-z](siang|sing|sg|syg)[^a-z]/.test(t)) return 'Siang';
+    if (/[^a-z](pagi|pg|sarapan)[^a-z]/.test(t)) return 'Pagi';
+    if (/[^a-z](sore|sr)[^a-z]/.test(t)) return 'Sore';
+    const h = new Date(k.ts).getHours(); return h < 4 ? 'Malam' : h < 10 ? 'Pagi' : h < 15 ? 'Siang' : h < 18 ? 'Sore' : 'Malam';
+  }
   function maxDisc() { const v = cfg().maxDiskon; return v == null ? 10 : num(v); }
   function bahanById(id) { return S.bahan.find(b => b.id === id); }
   function bahanSorted() { return S.bahan.slice().sort(byName); }
@@ -705,9 +716,9 @@
   /* ---------- KAS ---------- */
   function kasRow(k, own) {
     const batal = k.status === 'batal';
-    return '<tr class="' + (batal ? 'void' : '') + '"><td>' + esc(fdt(k.ts)) + '</td><td>' + (isPindah(k) ? '<span class="badge">Pindah</span>' : k.jenis === 'masuk' ? '<span class="badge green">Masuk</span>' : '<span class="badge red">Keluar</span>') + '</td><td>' + esc(k.kategori) + '</td><td>' + esc(k.ket) +
+    return '<tr class="' + (batal ? 'void' : '') + '"><td>' + esc(fdt(k.ts)) + '</td><td>' + (isPindah(k) ? '<span class="badge">Pindah</span>' : k.jenis === 'masuk' ? '<span class="badge green">Masuk</span>' : '<span class="badge red">Keluar</span>') + '</td><td>' + esc(k.kategori) + (k.katLama ? '<br><small class="muted">dulu: ' + esc(k.katLama) + '</small>' : '') + '</td><td>' + esc(k.ket) +
       (batal ? '<br><small class="err-text">Dibatalkan ' + esc(k.batalBy) + ': ' + esc(k.batalReason) + '</small>' : '') + '</td><td>' + esc(akunLbl(k.metode)) + '</td><td>' + esc(k.userNama) + '</td><td class="num">' + (k.jenis === 'keluar' ? '-' : '') + rp(k.jumlah) + '</td>' +
-      (own ? '<td>' + (batal ? '' : '<button class="link danger" data-act="kas-batal" data-id="' + esc(k.id) + '">Batalkan</button>') + '</td>' : '') + '</tr>';
+      (own ? '<td>' + (batal ? '' : (isPindah(k) ? '' : '<button class="link" data-act="kas-kat" data-id="' + esc(k.id) + '">Ubah kategori</button><br>') + '<button class="link danger" data-act="kas-batal" data-id="' + esc(k.id) + '">Batalkan</button>') + '</td>' : '') + '</tr>';
   }
   async function pageKas() {
     const own = isOwner(), btns = (own ? '<button class="btn" data-act="kas-pindah">Pindah dana</button>' : '') + '<button class="btn" data-act="kas-new" data-j="masuk">Kas masuk</button><button class="btn primary" data-act="kas-new" data-j="keluar">Kas keluar</button>';
@@ -746,7 +757,14 @@
       '<label class="lbl">Jumlah (Rp)</label><input class="inp lg" type="number" name="jumlah" min="1" step="1" inputmode="numeric" required autofocus>' +
       '<label class="lbl">Akun (uang ' + (jenis === 'masuk' ? 'masuk ke' : 'keluar dari') + ')</label><select class="inp" name="metode">' + akunOpts('Tunai') + '</select>' +
       (isOwner() ? '<label class="lbl">Tanggal</label><input class="inp" type="date" name="tgl" value="' + todayKey() + '" max="' + todayKey() + '"><p class="muted small">Ganti tanggal bila mencatat pengeluaran yang terlewat.</p>' : '') +
-      '<label class="lbl">Keterangan</label><input class="inp" name="ket" maxlength="100" placeholder="cth: beli gas 3kg">' +
+      '<label class="lbl">Keterangan</label><input class="inp" name="ket" maxlength="100" placeholder="cth: beli gas 3kg · mkn siang 3 org">' +
+      '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
+  }
+  function kasKatModal(k) {
+    const cats = k.jenis === 'masuk' ? KAS_MASUK : KAS_KELUAR;
+    openModal('<form data-form="kas-kat"><h3>Ubah Kategori</h3><p>' + esc(fdt(k.ts)) + ' · ' + rp(k.jumlah) + ' · ' + esc(k.ket) + '</p><input type="hidden" name="id" value="' + esc(k.id) + '">' +
+      '<label class="lbl">Kategori baru</label><select class="inp" name="kategori">' + cats.map(c => '<option' + (c === k.kategori ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>' +
+      '<p class="muted small">Jumlah uang dan akun tidak berubah. Kategori lama tetap tercatat sebagai jejak.</p>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
   }
 
@@ -908,6 +926,18 @@
   /* ---------- LAPORAN ---------- */
   function isAddon(kat) { return /^(tambahan|add.?on|extra|topping)$/i.test(String(kat || '').trim()); }
   function katOf(i) { if (i.kategori) return i.kategori; const m = S.menu.find(x => x.id === i.menuId); return m ? (m.kategori || 'Lainnya') : 'Lainnya'; }
+  function makanReport(kas, omzet) {
+    const L = kas.filter(isMakan).sort((x, y) => x.ts - y.ts); if (!L.length) return '';
+    const tot = sum(L, 'jumlah'), W = ['Pagi', 'Siang', 'Sore', 'Malam'], by = {}; W.forEach(w => { by[w] = { n: 0, v: 0 }; });
+    L.forEach(k => { const w = waktuMakan(k); by[w].n++; by[w].v += k.jumlah; });
+    const hari = new Set(L.map(k => dkey(k.ts))).size;
+    return '<div class="card"><h3>Makan Karyawan</h3><div class="stats">' + stat('Total', rp(tot), 'red') + stat('Jumlah catatan', L.length) + stat('Rata-rata per hari', rp(hari ? tot / hari : 0)) + stat('Dibanding penjualan', omzet ? (Math.round(tot / omzet * 1000) / 10).toLocaleString('id-ID') + '%' : '-') + '</div>' +
+      '<table class="tbl compact"><thead><tr><th>Waktu makan</th><th class="num">Kali</th><th class="num">Jumlah</th></tr></thead><tbody>' +
+      W.filter(w => by[w].n).map(w => '<tr><td>' + w + '</td><td class="num">' + by[w].n + '</td><td class="num">' + rp(by[w].v) + '</td></tr>').join('') + '</tbody></table>' +
+      '<table class="tbl"><thead><tr><th>Tanggal</th><th>Waktu</th><th>Keterangan</th><th>Akun</th><th class="num">Jumlah</th></tr></thead><tbody>' +
+      L.map(k => '<tr><td>' + esc(fdt(k.ts)) + '</td><td>' + waktuMakan(k) + '</td><td>' + esc(k.ket) + (k.kategori !== 'Makan Karyawan' ? ' <small class="muted">(' + esc(k.kategori) + ')</small>' : '') + '</td><td>' + esc(akunLbl(k.metode)) + '</td><td class="num">' + rp(k.jumlah) + '</td></tr>').join('') +
+      '</tbody></table><p class="muted small pad-x">Dihitung dari kategori "Makan Karyawan" dan catatan kas yang keterangannya berisi <b>makan / mkn</b>. Waktu makan dibaca dari keterangan (pagi, siang/sg, sore, malam/mlm); bila tidak ditulis, dilihat dari jam catatan.</p></div>';
+  }
   function titipanReport(mutR) {
     const tb = S.bahan.filter(b => b.titipan); if (!tb.length) return '';
     const rows = tb.map(b => {
@@ -1004,12 +1034,12 @@
         days.map(d => { const x = B.byDay[d]; return '<tr><td>' + esc(new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })) + '</td><td class="num">' + x.trx + '</td><td class="num"><b>' + x.cup + '</b></td><td class="num">' + rp(x.omzet) + '</td><td class="num muted">' + rp(x.hpp) + '</td><td class="num">' + rp(x.omzet - x.hpp) + '</td></tr>'; }).join('') +
         '<tr class="grp"><td><b>Total</b></td><td class="num"><b>' + ok.length + '</b></td><td class="num"><b>' + B.cupQty + '</b></td><td class="num"><b>' + rp(omzet) + '</b></td><td class="num">' + rp(hpp) + '</td><td class="num"><b>' + rp(kotor) + '</b></td></tr></tbody></table>' +
         '<p class="muted small pad-x">Rata-rata ' + (Math.round(B.cupQty / days.length * 10) / 10).toLocaleString('id-ID') + ' cup per hari buka.</p></div>' : '') +
-      memberReport(ok) + titipanReport(mutR) +
+      memberReport(ok) + titipanReport(mutR) + makanReport(kas, omzet) +
       '<div class="two-col"><div class="card"><h3>Metode Bayar</h3><table class="tbl"><tbody>' + (Object.entries(byMet).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + v.n + ' trx</td><td class="num">' + rp(v.v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div>' +
       '<div class="card"><h3>Pengeluaran per Kategori</h3><table class="tbl"><tbody>' + (Object.entries(byKat).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + rp(v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div></div>' +
       '<div class="card"><h3>Riwayat Shift</h3><table class="tbl"><thead><tr><th>Buka</th><th>Tutup</th><th>Kasir</th><th class="num">Seharusnya</th><th class="num">Fisik</th><th class="num">Selisih</th><th></th></tr></thead><tbody>' +
       (shifts.map(s => '<tr><td>' + esc(fdt(s.openTs)) + '</td><td>' + (s.closeTs ? esc(fdt(s.closeTs)) : '<span class="badge green">Masih buka</span>') + '</td><td>' + esc(s.userNama) + '</td><td class="num">' + (s.closeTs ? rp(s.expected) : '-') + '</td><td class="num">' + (s.closeTs ? rp(s.fisik) : '-') + '</td><td class="num ' + (s.selisih < 0 ? 'red-text' : '') + '">' + (s.closeTs ? rp(s.selisih) : '-') + '</td><td>' + (s.closeTs ? '<button class="link" data-act="shift-view" data-id="' + esc(s.id) + '">Lihat</button>' : '') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted center">-</td></tr>') + '</tbody></table></div>' +
-      '<div class="ph"><span class="muted">Unduh data periode ini (CSV, bisa dibuka di Excel):</span><button class="btn" data-act="csv" data-k="menu">Per menu</button><button class="btn" data-act="csv" data-k="trx">Transaksi</button><button class="btn" data-act="csv" data-k="item">Item terjual</button><button class="btn" data-act="csv" data-k="kas">Kas</button></div>';
+      '<div class="ph"><span class="muted">Unduh data periode ini (CSV, bisa dibuka di Excel):</span><button class="btn" data-act="csv" data-k="menu">Per menu</button><button class="btn" data-act="csv" data-k="trx">Transaksi</button><button class="btn" data-act="csv" data-k="item">Item terjual</button><button class="btn" data-act="csv" data-k="kas">Kas</button><button class="btn" data-act="csv" data-k="makan">Makan karyawan</button></div>';
   }
   function preset(p) {
     const t = new Date(), k = todayKey();
@@ -1036,6 +1066,9 @@
     } else if (kind === 'item') {
       rows = [['No Trx', 'Waktu', 'Kategori', 'Menu', 'Qty', 'Harga', 'Jumlah', 'HPP/porsi', 'Catatan']];
       (await byRange('trx', rFrom, rTo)).filter(okTrx).sort((x, y) => x.ts - y.ts).forEach(t => t.items.forEach(i => rows.push([t.no, fdt(t.ts), katOf(i), i.nama, i.qty, i.harga, i.qty * i.harga, i.hpp, i.catatan])));
+    } else if (kind === 'makan') {
+      rows = [['Waktu', 'Waktu makan', 'Kategori', 'Keterangan', 'Akun', 'Oleh', 'Jumlah']];
+      (await byRange('kas', rFrom, rTo)).filter(k => okKas(k) && isMakan(k)).sort((x, y) => x.ts - y.ts).forEach(k => rows.push([fdt(k.ts), waktuMakan(k), k.kategori, k.ket, akunLbl(k.metode), k.userNama, k.jumlah]));
     } else {
       rows = [['Waktu', 'Status', 'Jenis', 'Kategori', 'Keterangan', 'Sumber', 'Oleh', 'Jumlah']];
       (await byRange('kas', rFrom, rTo)).sort((x, y) => x.ts - y.ts).forEach(k => rows.push([fdt(k.ts), okKas(k) ? 'OK' : 'BATAL', k.jenis, k.kategori, k.ket, akunLbl(k.metode), k.userNama, k.jenis === 'keluar' ? -k.jumlah : k.jumlah]));
@@ -1324,7 +1357,7 @@
         const jml = Math.round(Math.abs(parseNum(get(row, c.jml)))); if (!(jml > 0)) return bad(i, 'jumlah tidak valid');
         const jv = c.jenis >= 0 ? raw[c.jenis].toLowerCase() : '', jenis = /^(masuk|kredit|in|pemasukan)/.test(jv) ? 'masuk' : 'keluar';
         const cats = jenis === 'masuk' ? KAS_MASUK : KAS_KELUAR, kv = c.kat >= 0 ? raw[c.kat].toLowerCase() : '';
-        const kat = cats.find(x => x.toLowerCase() === kv) || cats.find(x => kv && x.toLowerCase().indexOf(kv) === 0) || (jenis === 'masuk' ? 'Lainnya' : 'Operasional Lain');
+        const kat = cats.find(x => x.toLowerCase() === kv) || cats.find(x => kv && x.toLowerCase().indexOf(kv) === 0) || (jenis === 'masuk' ? 'Lainnya' : MKN_RE.test(str(get(row, c.ket), 100)) ? 'Makan Karyawan' : 'Operasional Lain');
         const av = c.akun >= 0 ? raw[c.akun].toLowerCase() : '', metode = /tunai|cash|laci/.test(av) && !/non/.test(av) ? 'Tunai' : 'Non-tunai';
         const ket = str(get(row, c.ket), 100), id = hashId([ts, jenis, jml, ket].join('|'));
         if (kasSeen.has(id) || (imp.kasIds && imp.kasIds.has(id))) { res.lewat++; return; }
@@ -1429,6 +1462,7 @@
         '<div class="modal-actions"><button type="button" class="btn" data-act="close">Kembali</button><button class="btn danger">Batalkan</button></div></form>');
     },
     'kas-pindah'() { requireOwner(); kasPindahModal(); },
+    async 'kas-kat'(el) { requireOwner(); const k = await getOne('kas', el.dataset.id); if (k && k.status !== 'batal' && !isPindah(k)) kasKatModal(k); },
     'bahan-new'() { requireOwner(); bahanModal(); },
     'bahan-edit'(el) { requireOwner(); bahanModal(el.dataset.id); },
     async 'bahan-del'(el) {
@@ -1567,6 +1601,14 @@
       const w = isOwner() ? kasTs(String(fd.get('tgl') || '')) : { ts: Date.now(), now: true };
       await commit([['kas', { id: uid(), ts: w.ts, jenis, kategori: kat, jumlah, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: str(fd.get('ket')), userId: session.id, userNama: session.nama, shiftId: sh && w.now ? sh.id : undefined, status: 'ok' }]]);
       closeModal(); renderMain(); toast('Kas tersimpan', 'ok');
+    },
+    async 'kas-kat'(f, fd) {
+      requireOwner();
+      const k = await getOne('kas', fd.get('id')); if (!k || k.status === 'batal' || isPindah(k)) throw new Error('Catatan tidak ditemukan.');
+      const cats = k.jenis === 'masuk' ? KAS_MASUK : KAS_KELUAR, kat = String(fd.get('kategori'));
+      if (cats.indexOf(kat) < 0) throw new Error('Kategori tidak valid.');
+      if (kat !== k.kategori) await commit([['kas', Object.assign({}, k, { kategori: kat, katLama: k.katLama || k.kategori, katUbahBy: session.nama, katUbahTs: Date.now() })]]);
+      closeModal(); renderMain(); toast('Kategori diubah', 'ok');
     },
     async 'kas-pindah'(f, fd) {
       requireOwner();
