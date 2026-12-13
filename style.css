@@ -280,3 +280,13 @@ progress::-moz-progress-bar{background:var(--daun);border-radius:6px}
 .searchbox.auto-w{flex:0 1 320px}
 .kat-checks{display:flex;flex-wrap:wrap;gap:4px 18px}
 .kat-checks .check{margin-top:4px}
+/* ---------- barang jadi / titipan ---------- */
+.bj-check{align-items:flex-start;background:#F7F1E2;border:1.5px solid #E7D9B8;border-radius:14px;padding:10px 14px;margin-top:16px}
+.bj-check span{display:flex;flex-direction:column;line-height:1.35}
+.bj-check small{font-weight:500;color:var(--abu);font-size:12.5px}
+.bj-box{border:1.5px solid #E7D9B8;border-top:0;border-radius:0 0 14px 14px;padding:0 14px 12px;margin-top:-8px;background:#FBF7EC}
+.bj-stok{margin:10px 0 0;line-height:1.3}
+.bj-stok small{display:block}
+.seg.seg-col{flex-direction:column}
+.seg-col span{text-align:left;font-weight:700;padding:12px 14px}
+.seg-col small{display:block;font-weight:500;font-size:12.5px;opacity:.85;margin-top:2px}

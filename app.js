@@ -4,15 +4,16 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.7.1';
+  const APP_VER = '1.8.0';
   const DB_NAME = 'renjana-kasir', DB_VER = 3;
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
   const IDX = { trx: ['ts', 'shiftId'], kas: ['ts', 'shiftId'], mutasi: ['ts', 'bahanId', 'ref'] };
   const IDLE_MS = 15 * 60 * 1000;
   const KAS_MASUK = ['Modal Tambahan', 'Pendapatan Lain', 'Lainnya'];
-  const KAS_KELUAR = ['Belanja Bahan', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Operasional Lain', 'Prive / Ambil Owner'];
-  const NON_OPEX = ['Belanja Bahan', 'Prive / Ambil Owner'];
+  const KAS_KELUAR = ['Belanja Bahan', 'Bayar Penitip', 'Gaji / Upah', 'Listrik & Air', 'Sewa', 'Gas', 'Perlengkapan', 'Operasional Lain', 'Prive / Ambil Owner'];
+  const NON_OPEX = ['Belanja Bahan', 'Bayar Penitip', 'Prive / Ambil Owner'];
+  const KELUAR_RUGI = ['opname', 'rusak', 'pakai']; // jenis mutasi yang dihitung sebagai selisih/rugi stok; 'retur' tidak
   const NAV = [
     ['kasir', 'Kasir', 'cup', 'all'], ['trx', 'Transaksi', 'receipt', 'all'], ['member', 'Pelanggan', 'users', 'all'], ['kas', 'Kas', 'cash', 'all'], ['stok', 'Stok', 'box', 'all'],
     ['menu', 'Menu', 'list', 'owner'], ['laporan', 'Laporan', 'chart', 'owner'], ['setelan', 'Setelan', 'sliders', 'owner'],
@@ -739,8 +740,8 @@
       '<div class="card"><table class="tbl"><thead><tr><th>Bahan</th><th class="num">Stok</th><th>Satuan</th><th class="num">Minimum</th>' + (own ? '<th class="num">Harga / satuan</th><th class="num">Nilai</th><th></th>' : '') + '<th>Status</th></tr></thead><tbody>' +
       (list.map(b => {
         const low = num(b.stok) <= num(b.min), ns = !!b.noStok;
-        return '<tr' + (ns ? ' class="untracked"' : '') + '><td><b>' + esc(b.nama) + '</b></td><td class="num' + (num(b.stok) < 0 && !ns ? ' red-text' : '') + '">' + (ns ? '-' : fq(b.stok)) + '</td><td>' + esc(b.satuan) + '</td><td class="num">' + (ns ? '-' : fq(b.min)) + '</td>' +
-          (own ? '<td class="num">' + rp(b.harga) + '</td><td class="num">' + (ns ? '-' : rp(Math.max(0, b.stok) * b.harga)) + '</td><td class="nowrap"><button class="link" data-act="stok-in" data-id="' + esc(b.id) + '">Masuk</button> · <button class="link" data-act="bahan-edit" data-id="' + esc(b.id) + '">Ubah</button> · <button class="link" data-act="mutasi" data-id="' + esc(b.id) + '">Riwayat</button></td>' : '') +
+        return '<tr' + (ns ? ' class="untracked"' : '') + '><td><b>' + esc(b.nama) + '</b>' + (b.titipan ? ' <span class="badge amber">Titipan' + (b.penitip ? ': ' + esc(b.penitip) : '') + '</span>' : '') + '</td><td class="num' + (num(b.stok) < 0 && !ns ? ' red-text' : '') + '">' + (ns ? '-' : fq(b.stok)) + '</td><td>' + esc(b.satuan) + '</td><td class="num">' + (ns ? '-' : fq(b.min)) + '</td>' +
+          (own ? '<td class="num">' + rp(b.harga) + '</td><td class="num">' + (ns ? '-' : rp(Math.max(0, b.stok) * b.harga)) + '</td><td class="nowrap"><button class="link" data-act="stok-in" data-id="' + esc(b.id) + '">Masuk</button> · ' + (ns ? '' : '<button class="link" data-act="stok-out" data-id="' + esc(b.id) + '">Keluar</button> · ') + '<button class="link" data-act="bahan-edit" data-id="' + esc(b.id) + '">Ubah</button> · <button class="link" data-act="mutasi" data-id="' + esc(b.id) + '">Riwayat</button></td>' : '') +
           '<td>' + (ns ? '<span class="badge gray">Tidak dilacak</span>' : num(b.stok) <= 0 ? '<span class="badge red">Habis</span>' : low ? '<span class="badge amber">Menipis</span>' : '<span class="badge green">Aman</span>') + '</td></tr>';
       }).join('') || '<tr><td colspan="8" class="muted center pad">Belum ada bahan.</td></tr>') + '</tbody></table></div>' +
       (own ? '<p class="note">Stok bahan berkurang otomatis setiap ada penjualan, sesuai <b>resep</b> di halaman Menu. Lakukan <b>Stok Opname</b> (hitung fisik) secara rutin. Bahan "Tidak dilacak" (mis. es batu, air) tetap dihitung di HPP, tapi stoknya tidak dipotong dan tidak memicu peringatan.</p>' : '');
@@ -757,6 +758,11 @@
       '<p class="note">Contoh: kopi 1 kg = Rp250.000 → satuan <b>gram</b>, harga per gram <b>250</b>. ' + (id ? 'Jumlah stok diubah lewat Stok Masuk atau Stok Opname.' : '') + '</p>' +
       '<div class="modal-actions">' + (id ? '<button type="button" class="btn danger left" data-act="bahan-del" data-id="' + esc(id) + '">Hapus</button>' : '') + '<button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
   }
+  function uniqBahanName(nama, selfId) {
+    let n = nama, i = 2;
+    while (S.bahan.some(b => b.id !== selfId && b.nama.toLowerCase() === n.toLowerCase())) n = nama + ' (' + (i++) + ')';
+    return n;
+  }
   function bahanOptions(sel) { return bahanSorted().map(b => '<option value="' + esc(b.id) + '"' + (b.id === sel ? ' selected' : '') + '>' + esc(b.nama) + ' (' + esc(b.satuan) + ')</option>').join(''); }
   function stokInModal(id) {
     if (!S.bahan.length) { toast('Tambahkan bahan dulu.', 'err'); return; }
@@ -769,6 +775,18 @@
       '<p class="note">Contoh: susu 1 liter × 10 kotak = <b>10000</b> ml, total Rp200.000. Harga per satuan dihitung otomatis (rata-rata).</p>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
   }
+  function stokOutModal(id) {
+    const b = bahanById(id); if (!b) return;
+    openModal('<form data-form="stok-out"><h3>Stok Keluar: ' + esc(b.nama) + '</h3><input type="hidden" name="bahanId" value="' + esc(b.id) + '">' +
+      '<p class="muted">Stok sekarang: <b>' + fq(b.stok) + ' ' + esc(b.satuan) + '</b></p>' +
+      '<label class="lbl">Jumlah keluar (' + esc(b.satuan) + ')</label><input class="inp lg" type="number" name="qty" min="0.001" step="any" required autofocus>' +
+      '<label class="lbl">Alasan</label><div class="seg seg-col">' +
+      [['retur', 'Retur ke penitip / supplier', 'Barang dikembalikan, tidak dihitung rugi'], ['rusak', 'Rusak / basi / terbuang', 'Dihitung sebagai rugi stok di laporan'], ['pakai', 'Dipakai sendiri / sampel / tester', 'Dihitung sebagai rugi stok di laporan']]
+        .map((o, i) => '<label><input type="radio" name="alasan" value="' + o[0] + '"' + (i === (b.titipan ? 0 : 1) ? ' checked' : '') + '><span>' + o[1] + '<small>' + o[2] + '</small></span></label>').join('') + '</div>' +
+      '<label class="check"><input type="checkbox" name="refund"> Penitip/supplier mengembalikan uang (catat sebagai Kas Masuk)</label>' +
+      '<label class="lbl">Keterangan</label><input class="inp" name="ket" maxlength="80" placeholder="' + (b.titipan ? 'cth: sisa tidak laku, dikembalikan ke ' + esc(b.penitip || 'penitip') : 'cth: susu basi') + '">' +
+      '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
+  }
   function opnameModal() {
     if (!S.bahan.length) { toast('Belum ada bahan.', 'err'); return; }
     openModal('<form data-form="opname"><h3>Stok Opname (Hitung Fisik)</h3><p class="muted">Isi hasil hitung fisik. Kosongkan baris yang tidak dihitung.</p>' +
@@ -779,7 +797,7 @@
   }
   async function mutasiModal(id) {
     const b = bahanById(id); if (!b) return;
-    const J = { jual: 'Terjual', masuk: 'Masuk', opname: 'Opname', void: 'Batal trx', awal: 'Stok awal', koreksi: 'Koreksi', import: 'Import' };
+    const J = { jual: 'Terjual', masuk: 'Masuk', opname: 'Opname', void: 'Batal trx', awal: 'Stok awal', koreksi: 'Koreksi', import: 'Import', retur: 'Retur', rusak: 'Rusak/terbuang', pakai: 'Dipakai sendiri' };
     const list = (await byKey('mutasi', 'bahanId', id)).sort((x, y) => y.ts - x.ts).slice(0, 200);
     openModal('<h3>Riwayat: ' + esc(b.nama) + '</h3><p class="muted">Stok sekarang: <b>' + fq(b.stok) + ' ' + esc(b.satuan) + '</b> · 200 catatan terakhir</p>' +
       '<div class="card flat"><table class="tbl"><thead><tr><th>Waktu</th><th>Jenis</th><th class="num">Jumlah</th><th>Ket</th><th>Oleh</th><th></th></tr></thead><tbody>' +
@@ -816,14 +834,31 @@
       '<div><label class="lbl">Harga jual (Rp)</label><input class="inp" type="number" name="harga" min="0" step="100" required value="' + (m.harga ? num(m.harga) : '') + '"></div></div>' +
       '<div class="grid2"><div><label class="lbl">Urutan di papan menu</label><input class="inp" type="number" name="urut" min="1" step="1" value="' + (m.urut ? num(m.urut) : '') + '" placeholder="otomatis (paling bawah)"></div>' +
       '<div><label class="check tall"><input type="checkbox" name="aktif"' + (m.aktif !== false ? ' checked' : '') + '> Tampilkan di kasir</label></div></div>' +
-      '<label class="lbl">Resep untuk 1 porsi</label><div id="rr-list">' + (m.resep || []).map(rrRow).join('') + '</div>' +
-      '<button type="button" class="btn sm" data-act="rr-add">+ Tambah bahan</button>' +
+      bjBlock(m) +
+      '<div id="resep-box"' + (m.barangJadi ? ' hidden' : '') + '><label class="lbl">Resep untuk 1 porsi</label><div id="rr-list">' + (m.resep || []).map(rrRow).join('') + '</div>' +
+      '<button type="button" class="btn sm" data-act="rr-add">+ Tambah bahan</button></div>' +
       '<div class="note">HPP per porsi: <b id="hpp-prev">-</b> · Margin: <b id="mrg-prev">-</b></div>' +
       '<div class="modal-actions">' + (id ? '<button type="button" class="btn danger left" data-act="menu-del" data-id="' + esc(id) + '">Hapus</button>' : '') + '<button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>', true);
     updateHppPrev();
   }
+  function bjBlock(m) {
+    const b = m.barangJadi ? bahanById(m.bahanId) : null, on = !!m.barangJadi;
+    return '<label class="check bj-check"><input type="checkbox" name="bj" data-change="bj-toggle"' + (on ? ' checked' : '') + '> <span><b>Barang jadi / titipan</b><small>Roti, kue, minuman botol: dijual per buah dan punya stok sendiri (tanpa resep)</small></span></label>' +
+      '<div id="bj-box" class="bj-box"' + (on ? '' : ' hidden') + '><div class="grid2">' +
+      '<div><label class="lbl">Harga setor / modal per buah (Rp)</label><input class="inp" type="number" name="bjModal" min="0" step="100" value="' + (b ? num(b.harga) : '') + '" placeholder="cth: 7000"></div>' +
+      (b ? '<div><label class="lbl">Stok sekarang</label><p class="bj-stok"><b>' + fq(b.stok) + ' pcs</b> <small class="muted">ubah lewat Stok → Masuk / Keluar / Opname</small></p></div>'
+         : '<div><label class="lbl">Stok awal (pcs)</label><input class="inp" type="number" name="bjStok" min="0" step="1" value="0"></div>') +
+      '<div><label class="lbl">Stok minimum (peringatan)</label><input class="inp" type="number" name="bjMin" min="0" step="1" value="' + (b ? num(b.min) : 2) + '"></div>' +
+      '<div><label class="lbl">Nama penitip (opsional)</label><input class="inp" name="bjPenitip" maxlength="40" value="' + esc(b && b.penitip || '') + '" placeholder="cth: Bu Ani"></div></div></div>';
+  }
   function updateHppPrev() {
     const f = $('form[data-form="menu-save"]'); if (!f) return;
+    if (f.bj && f.bj.checked) {
+      const h = num(f.bjModal.value), harga = num(f.harga.value);
+      $('#hpp-prev').textContent = rp(h);
+      $('#mrg-prev').textContent = harga ? Math.round((harga - h) / harga * 100) + '% (untung ' + rp(harga - h) + ')' : '-';
+      return;
+    }
     let h = 0;
     $$('.rr', f).forEach(row => { const b = bahanById(row.querySelector('select').value); if (b) h += num(b.harga) * num(row.querySelector('input').value); row.querySelector('.unit').textContent = b ? b.satuan : ''; });
     const harga = num(f.harga.value);
@@ -834,6 +869,18 @@
   /* ---------- LAPORAN ---------- */
   function isAddon(kat) { return /^(tambahan|add.?on|extra|topping)$/i.test(String(kat || '').trim()); }
   function katOf(i) { if (i.kategori) return i.kategori; const m = S.menu.find(x => x.id === i.menuId); return m ? (m.kategori || 'Lainnya') : 'Lainnya'; }
+  function titipanReport(mutR) {
+    const tb = S.bahan.filter(b => b.titipan); if (!tb.length) return '';
+    const rows = tb.map(b => {
+      const ms = mutR.filter(m => m.bahanId === b.id);
+      const laku = -sum(ms.filter(m => m.jenis === 'jual' || m.jenis === 'void'), 'qty'), masuk = sum(ms.filter(m => m.jenis === 'masuk' || m.jenis === 'awal' || m.jenis === 'koreksi'), 'qty'), retur = -sum(ms.filter(m => m.jenis === 'retur'), 'qty');
+      return { b, laku, masuk, retur, setor: Math.round(laku * num(b.harga)) };
+    }).sort((x, y) => String(x.b.penitip || '').localeCompare(String(y.b.penitip || '')) || byName(x.b, y.b));
+    return '<div class="card"><h3>Setoran Barang Titipan</h3><table class="tbl"><thead><tr><th>Barang</th><th>Penitip</th><th class="num">Masuk</th><th class="num">Laku</th><th class="num">Retur</th><th class="num">Sisa sekarang</th><th class="num">Harga setor</th><th class="num">Harus dibayar</th></tr></thead><tbody>' +
+      rows.map(r => '<tr><td>' + esc(r.b.nama) + '</td><td>' + esc(r.b.penitip || '-') + '</td><td class="num">' + fq(r.masuk) + '</td><td class="num"><b>' + fq(r.laku) + '</b></td><td class="num">' + fq(r.retur) + '</td><td class="num">' + fq(r.b.stok) + '</td><td class="num">' + rp(r.b.harga) + '</td><td class="num"><b>' + rp(r.setor) + '</b></td></tr>').join('') +
+      '<tr class="grp"><td colspan="7"><b>Total yang harus dibayar ke penitip</b></td><td class="num"><b>' + rp(rows.reduce((x, r) => x + r.setor, 0)) + '</b></td></tr></tbody></table>' +
+      '<p class="muted small pad-x">"Laku" = terjual dikurangi transaksi yang dibatalkan, pada periode yang dipilih. Catat pembayaran di Kas → Kas keluar → kategori "Bayar Penitip".</p></div>';
+  }
   function memberReport(ok) {
     const mt = ok.filter(t => t.memberId), vp = mt.filter(t => t.vPakai);
     if (!mt.length && !S.pelanggan.length) return '';
@@ -868,7 +915,7 @@
   async function pageLaporan() {
     const ok = (await byRange('trx', rFrom, rTo)).filter(okTrx);
     const kas = (await byRange('kas', rFrom, rTo)).filter(okKas), kel = kas.filter(k => k.jenis === 'keluar');
-    const opn = sum((await byRange('mutasi', rFrom, rTo)).filter(m => m.jenis === 'opname'), 'nilai');
+    const mutR = await byRange('mutasi', rFrom, rTo), opn = sum(mutR.filter(m => KELUAR_RUGI.indexOf(m.jenis) >= 0), 'nilai');
     const omzet = sum(ok, 'total'), hpp = sum(ok, 'hpp'), diskon = sum(ok, 'diskon'), opex = sum(kel.filter(k => NON_OPEX.indexOf(k.kategori) < 0), 'jumlah');
     const kotor = omzet - hpp, bersih = kotor - opex + opn, B = salesBreakdown(ok);
     const byMet = {}; ok.forEach(t => { byMet[t.metode] = byMet[t.metode] || { n: 0, v: 0 }; byMet[t.metode].n++; byMet[t.metode].v += t.total; });
@@ -905,8 +952,8 @@
       '<div class="stats">' + stat('Harga rata-rata / cup', rp(cupAvg)) + stat('Modal rata-rata / cup', rp(cupHppAvg)) + stat('Untung kotor rata-rata / cup', rp(cupAvg - cupHppAvg), 'ok') + stat('Cup per transaksi', ok.length ? (Math.round(B.cupQty / ok.length * 10) / 10).toLocaleString('id-ID') : '-') + '</div>' +
       '<div class="card"><h3>Laba Rugi (perkiraan)</h3><table class="tbl compact"><tr><td>Penjualan bersih</td><td class="num">' + rp(omzet) + '</td></tr><tr><td>HPP (modal bahan terjual)</td><td class="num">-' + rp(hpp) + '</td></tr>' +
       '<tr class="b"><td>Laba kotor</td><td class="num">' + rp(kotor) + '</td></tr><tr><td>Biaya operasional (gaji, listrik, sewa, gas, dll)</td><td class="num">-' + rp(opex) + '</td></tr>' +
-      '<tr><td>Selisih stok opname</td><td class="num">' + rp(opn) + '</td></tr><tr class="b big"><td>Laba bersih</td><td class="num ' + (bersih >= 0 ? 'ok-text' : 'red-text') + '">' + rp(bersih) + '</td></tr></table>' +
-      '<p class="muted small pad-x">"Belanja Bahan" tidak dihitung lagi sebagai biaya karena sudah masuk lewat HPP. "Prive / Ambil Owner" juga bukan biaya.</p></div>' +
+      '<tr><td>Selisih stok (opname, rusak, dipakai sendiri)</td><td class="num">' + rp(opn) + '</td></tr><tr class="b big"><td>Laba bersih</td><td class="num ' + (bersih >= 0 ? 'ok-text' : 'red-text') + '">' + rp(bersih) + '</td></tr></table>' +
+      '<p class="muted small pad-x">"Belanja Bahan" dan "Bayar Penitip" tidak dihitung lagi sebagai biaya karena sudah masuk lewat HPP. "Prive / Ambil Owner" juga bukan biaya. Barang yang diretur ke penitip tidak dihitung rugi.</p></div>' +
       '<div class="card"><h3>Penjualan per Menu</h3><table class="tbl"><thead><tr><th class="num">#</th><th>Menu</th><th class="num">Terjual</th><th class="num">Harga rata-rata</th><th class="num">Omzet</th><th class="num">Modal</th><th class="num">Untung kotor</th><th class="num">Margin</th></tr></thead><tbody>' +
       (menuRows || '<tr><td colspan="8" class="muted center pad">Belum ada penjualan di periode ini.</td></tr>') + '</tbody></table>' +
       '<p class="muted small pad-x">Omzet per menu dihitung sebelum diskon (total diskon periode ini: ' + rp(diskon) + '). "Cup" hanya menghitung kategori: ' + esc(cupKatList().join(', ') || '-') + ' (atur di Setelan).</p></div>' +
@@ -918,7 +965,7 @@
         days.map(d => { const x = B.byDay[d]; return '<tr><td>' + esc(new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })) + '</td><td class="num">' + x.trx + '</td><td class="num"><b>' + x.cup + '</b></td><td class="num">' + rp(x.omzet) + '</td><td class="num muted">' + rp(x.hpp) + '</td><td class="num">' + rp(x.omzet - x.hpp) + '</td></tr>'; }).join('') +
         '<tr class="grp"><td><b>Total</b></td><td class="num"><b>' + ok.length + '</b></td><td class="num"><b>' + B.cupQty + '</b></td><td class="num"><b>' + rp(omzet) + '</b></td><td class="num">' + rp(hpp) + '</td><td class="num"><b>' + rp(kotor) + '</b></td></tr></tbody></table>' +
         '<p class="muted small pad-x">Rata-rata ' + (Math.round(B.cupQty / days.length * 10) / 10).toLocaleString('id-ID') + ' cup per hari buka.</p></div>' : '') +
-      memberReport(ok) +
+      memberReport(ok) + titipanReport(mutR) +
       '<div class="two-col"><div class="card"><h3>Metode Bayar</h3><table class="tbl"><tbody>' + (Object.entries(byMet).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + v.n + ' trx</td><td class="num">' + rp(v.v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div>' +
       '<div class="card"><h3>Pengeluaran per Kategori</h3><table class="tbl"><tbody>' + (Object.entries(byKat).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="num">' + rp(v) + '</td></tr>').join('') || '<tr><td class="muted center">-</td></tr>') + '</tbody></table></div></div>' +
       '<div class="card"><h3>Riwayat Shift</h3><table class="tbl"><thead><tr><th>Buka</th><th>Tutup</th><th>Kasir</th><th class="num">Seharusnya</th><th class="num">Fisik</th><th class="num">Selisih</th><th></th></tr></thead><tbody>' +
@@ -1310,6 +1357,7 @@
       if (confirm('Hapus bahan "' + b.nama + '"?')) { await commit([['bahan', b, true]]); closeModal(); renderMain(); toast('Bahan dihapus'); }
     },
     'stok-in'(el) { requireOwner(); stokInModal(el.dataset.id); },
+    'stok-out'(el) { requireOwner(); stokOutModal(el.dataset.id); },
     opname() { requireOwner(); opnameModal(); },
     async mutasi(el) { requireOwner(); await mutasiModal(el.dataset.id); },
     async 'mutasi-batal'(el) {
@@ -1468,6 +1516,19 @@
       if (kasId) ops.push(['kas', { id: kasId, ts: now, jenis: 'keluar', kategori: 'Belanja Bahan', jumlah: total, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: b.nama + ' ' + fq(qty) + ' ' + b.satuan + (ket ? ' · ' + ket : ''), userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]);
       await commit(ops); closeModal(); renderMain(); toast('Stok ' + b.nama + ' bertambah ' + fq(qty) + ' ' + b.satuan, 'ok');
     },
+    async 'stok-out'(f, fd) {
+      requireOwner();
+      const b = bahanById(fd.get('bahanId')); if (!b) throw new Error('Bahan tidak ditemukan.');
+      const qty = r3(num(fd.get('qty'))), jenis = ['retur', 'rusak', 'pakai'].indexOf(fd.get('alasan')) >= 0 ? fd.get('alasan') : 'rusak';
+      if (qty <= 0) throw new Error('Jumlah keluar harus lebih dari 0.');
+      if (qty > num(b.stok) + 1e-9) throw new Error('Jumlah keluar (' + fq(qty) + ') melebihi stok sekarang (' + fq(b.stok) + '). Kalau stok di aplikasi salah, pakai Stok opname.');
+      const now = Date.now(), LBL = { retur: 'Retur', rusak: 'Rusak/terbuang', pakai: 'Dipakai sendiri' }, ket = str(fd.get('ket'), 80), nilai = Math.round(qty * num(b.harga));
+      const ops = [['bahan', Object.assign({}, b, { stok: r3(b.stok - qty) })],
+        ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis, qty: -qty, nilai: -nilai, ref: 'keluar', ket: LBL[jenis] + (ket ? ': ' + ket : ''), userNama: session.nama }]];
+      if (fd.get('refund') && nilai > 0) { const sh = openShift(); ops.push(['kas', { id: uid(), ts: now, jenis: 'masuk', kategori: 'Lainnya', jumlah: nilai, metode: 'Non-tunai', ket: 'Uang kembali retur ' + b.nama + ' ' + fq(qty) + ' ' + b.satuan, userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]); }
+      await commit(ops); closeModal(); renderMain();
+      toast('Stok ' + b.nama + ' berkurang ' + fq(qty) + ' ' + b.satuan + ' (' + LBL[jenis] + ').', 'ok');
+    },
     async 'mutasi-batal'(f, fd) {
       requireOwner();
       const m = await getOne('mutasi', fd.get('id')), alasan = str(fd.get('alasan'));
@@ -1523,11 +1584,27 @@
       const nama = str(fd.get('nama'), 60), harga = Math.round(num(fd.get('harga')));
       if (!nama) throw new Error('Nama menu wajib diisi.');
       if (harga <= 0) throw new Error('Harga jual harus lebih dari 0.');
-      const rb = fd.getAll('rb'), rq = fd.getAll('rq'), resep = [];
-      rb.forEach((bid, i) => { const qn = num(rq[i]); if (!bid || qn <= 0 || !bahanById(bid)) return; const ex = resep.find(r => r.bahanId === bid); if (ex) ex.qty = r3(ex.qty + qn); else resep.push({ bahanId: bid, qty: r3(qn) }); });
       const id = fd.get('id') || uid(), old = S.menu.find(m => m.id === id);
       const urut = Math.round(num(fd.get('urut'))) || (old && old.urut) || (S.menu.reduce((x, m) => Math.max(x, num(m.urut)), 0) + 1);
-      await commit([['menu', Object.assign({}, old || { ts: Date.now() }, { id, nama, urut, kategori: str(fd.get('kategori'), 30) || 'Lainnya', harga, aktif: !!fd.get('aktif'), resep })]]);
+      const ops = [], now = Date.now();
+      let resep = [], extra = { barangJadi: false, bahanId: undefined };
+      if (fd.get('bj')) {
+        // barang jadi/titipan: bahan "pcs" dibuat/diperbarui otomatis, resep = 1 pcs
+        const modal = Math.max(0, num(fd.get('bjModal'))), min = Math.max(0, num(fd.get('bjMin'))), penitip = str(fd.get('bjPenitip'), 40);
+        let b = old && old.barangJadi ? bahanById(old.bahanId) : null;
+        if (b) b = Object.assign({}, b, { nama: b.nama === old.nama ? uniqBahanName(nama, b.id) : b.nama, harga: modal, min, penitip, titipan: true, noStok: false });
+        else {
+          const stok = Math.max(0, Math.round(num(fd.get('bjStok'))));
+          b = { id: uid(), nama: uniqBahanName(nama), satuan: 'pcs', stok, min, harga: modal, penitip, titipan: true, noStok: false, ts: now };
+          if (stok > 0) ops.push(['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'awal', qty: stok, nilai: Math.round(stok * modal), ref: 'awal', ket: 'Stok awal' + (penitip ? ' dari ' + penitip : ''), userNama: session.nama }]);
+        }
+        ops.push(['bahan', b]); resep = [{ bahanId: b.id, qty: 1 }]; extra = { barangJadi: true, bahanId: b.id };
+      } else {
+        const rb = fd.getAll('rb'), rq = fd.getAll('rq');
+        rb.forEach((bid, i) => { const qn = num(rq[i]); if (!bid || qn <= 0 || !bahanById(bid)) return; const ex = resep.find(r => r.bahanId === bid); if (ex) ex.qty = r3(ex.qty + qn); else resep.push({ bahanId: bid, qty: r3(qn) }); });
+      }
+      ops.push(['menu', Object.assign({}, old || { ts: now }, { id, nama, urut, kategori: str(fd.get('kategori'), 30) || 'Lainnya', harga, aktif: !!fd.get('aktif'), resep }, extra)]);
+      await commit(ops);
       closeModal(); renderMain(); toast('Menu disimpan', 'ok');
     },
     async profil(f, fd) {
@@ -1603,6 +1680,7 @@
     'r-from'(el) { rFrom = el.value || rFrom; renderMain(); },
     'r-to'(el) { rTo = el.value || rTo; renderMain(); },
     'rr-unit'() { updateHppPrev(); },
+    'bj-toggle'(el) { const on = el.checked; $('#bj-box').hidden = !on; $('#resep-box').hidden = on; updateHppPrev(); },
     'imp-type'(el) { if (!imp) return; imp.sheets[+el.dataset.i].type = el.value; importPreview(); },
     'import-file'(el) {
       const file = el.files && el.files[0]; el.value = ''; if (!file) return;
