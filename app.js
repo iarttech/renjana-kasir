@@ -1,11 +1,12 @@
 /* Renjana Coffee — Kasir Offline
  * Developed by iartech
- * Semua data tersimpan di perangkat (IndexedDB). Tidak ada data yang dikirim ke server.
+ * Semua data tersimpan di tablet (IndexedDB). Hanya bila owner mengaktifkan "Pantau dari HP",
+ * data dikirim ke server Cloudflare milik owner dalam keadaan terkunci (AES-GCM) — server tidak bisa membacanya.
  */
 'use strict';
 (function () {
-  const APP_VER = '1.10.0';
-  const DB_NAME = 'renjana-kasir', DB_VER = 3;
+  const APP_VER = '1.11.0';
+  let DB_NAME = 'renjana-kasir'; const DB_VER = 3; // di HP pemantau memakai 'renjana-pantau' (salinan)
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
   const IDX = { trx: ['ts', 'shiftId'], kas: ['ts', 'shiftId'], mutasi: ['ts', 'bahanId', 'ref'] };
@@ -109,8 +110,10 @@
       if (s === 'meta') { S.meta = {}; rows.forEach(m => { S.meta[m.id] = m; }); } else S[s] = rows;
     })));
   }
+  // Di HP pemantau, perubahan dikirim sebagai permintaan ke tablet (lihat hpCommit).
+  function commit(ops) { return isHp() ? hpCommit(ops) : commitLocal(ops); }
   // Semua perubahan dalam satu commit bersifat atomik: berhasil semua atau gagal semua.
-  function commit(ops) {
+  function commitLocal(ops) {
     return new Promise((res, rej) => {
       const t = db.transaction(Array.from(new Set(ops.map(o => o[0]))), 'readwrite');
       ops.forEach(([s, o, del]) => { const st = t.objectStore(s); if (del) st.delete(o.id); else st.put(o); });
@@ -160,7 +163,7 @@
   }
   function isOwner() { return !!session && session.role === 'owner'; }
   function requireOwner() { if (!isOwner()) throw new Error('Hanya owner yang boleh melakukan ini.'); }
-  function canSee(p) { const n = NAV.find(x => x[0] === p); return !!n && (n[3] === 'all' || isOwner()); }
+  function canSee(p) { if (isHp() && p === 'kasir') return false; const n = NAV.find(x => x[0] === p); return !!n && (n[3] === 'all' || isOwner()); }
 
   /* ---------- enkripsi backup (AES-GCM, kunci dari kata sandi) ---------- */
   async function aesKey(pass, salt, iter) {
@@ -209,7 +212,7 @@
     return mx;
   }
   function lowStock() { return S.bahan.filter(b => !b.noStok && num(b.stok) <= num(b.min)); }
-  function openShift() { return S.shift.find(s => s.status === 'open'); }
+  function openShift() { return isHp() ? null : S.shift.find(s => s.status === 'open'); }
   /* ---------- program stamp pelanggan ---------- */
   function memberCfg() { const c = cfg().member || {}; return { aktif: c.aktif !== false, target: Math.max(1, Math.round(num(c.target) || 5)), pct: Math.min(100, Math.max(1, num(c.pct) || 50)), cupKats: Array.isArray(c.cupKats) ? c.cupKats.map(String) : null }; }
   function isCupKatDefault(k) { return !isAddon(k) && !/^(snack|makanan|food|waffle|cemilan|camilan|roti|dessert|makanan ringan)$/i.test(String(k || '').trim()); }
@@ -408,9 +411,9 @@
   /* ---------- render ---------- */
   function render() {
     const root = $('#app');
-    if (!S.users.length) { root.innerHTML = viewSetup(); return; }
+    if (!S.users.length) { root.innerHTML = isHp() ? viewHpWait() : viewSetup(); return; }
     if (!session) { root.innerHTML = viewLogin(); return; }
-    if (!canSee(page)) page = 'kasir';
+    if (!canSee(page)) page = isHp() ? 'laporan' : 'kasir';
     root.innerHTML = '<div class="shell"><nav class="side">' + navHTML() + '</nav><main class="main" id="main"></main></div>';
     renderMain();
   }
@@ -419,7 +422,7 @@
     let html;
     try { html = await pageHTML(); } catch (e) { html = '<p class="pad err-text">Gagal memuat: ' + esc(e.message) + '</p>'; }
     if (seq !== renderSeq || !$('#main')) return;
-    $('#main').innerHTML = html; $('.side').innerHTML = navHTML();
+    $('#main').innerHTML = (isHp() ? hpBar() : '') + html; $('.side').innerHTML = navHTML();
     if (page === 'setelan') persistInfo();
   }
   function pageHTML() {
@@ -449,7 +452,8 @@
       '<div class="grid2"><div><label class="lbl">PIN owner (6 angka)</label><input class="inp" name="pin" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></div>' +
       '<div><label class="lbl">Ulangi PIN</label><input class="inp" name="pin2" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></div></div>' +
       '<label class="check"><input type="checkbox" name="contoh"> Isi dengan contoh menu (hanya untuk latihan, jangan dicentang kalau mau import data asli)</label>' +
-      '<button class="btn primary lg block mt">Mulai</button><p class="muted center small">Developed by iartech · v' + APP_VER + '</p></form></div>';
+      '<button class="btn primary lg block mt">Mulai</button>' +
+      '<button type="button" class="btn block mt" data-act="hp-setup">Ini HP pemantau (lihat data tablet dari jauh)</button><p class="muted center small">Developed by iartech · v' + APP_VER + '</p></form></div>';
   }
   function seedOps() {
     const B = (nama, satuan, stok, min, harga) => ({ id: uid(), nama, satuan, stok, min, harga, ts: Date.now() });
@@ -472,7 +476,7 @@
   /* ---------- login ---------- */
   function viewLogin() {
     if (!loginUser) {
-      const us = S.users.filter(u => u.aktif !== false).sort(byName);
+      const us = S.users.filter(u => u.aktif !== false && (!isHp() || u.role === 'owner')).sort(byName);
       return '<div class="auth"><div class="auth-box"><img class="logo" src="icons/logo.png" alt=""><h1 class="wordmark">' + esc(cfg().usaha) + '</h1><p class="ribbon">Street Coffee</p><p class="muted center">Siapa yang bertugas sekarang?</p>' +
         '<div class="user-tiles">' + us.map(u => '<button class="user-tile" data-act="pick-user" data-id="' + esc(u.id) + '"><span class="av">' + esc(u.nama.charAt(0).toUpperCase()) + '</span>' + esc(u.nama) + '<small>' + (u.role === 'owner' ? 'Owner' : 'Kasir') + '</small></button>').join('') + '</div>' +
         '<p class="muted center small mt">Developed by iartech · v' + APP_VER + '</p></div></div>';
@@ -1087,7 +1091,17 @@
     if (lb && Date.now() - lb < 3 * 864e5) return '';
     return '<div class="warn-banner">' + (lb ? 'Backup terakhir ' + esc(fdt(lb)) + '.' : 'Data belum pernah di-backup.') + ' Data hanya ada di tablet ini — kalau tablet rusak/hilang, data ikut hilang. <button class="btn sm" data-act="backup">Backup sekarang</button></div>';
   }
+  function pageSetelanHp() {
+    const st = SY.state || {}, ix = st.index || {};
+    return '<header class="ph"><h2 class="script">Setelan HP</h2></header><div class="card padded"><h3>Mode HP pemantau</h3>' +
+      '<p>Server: <b>' + esc(SY.url) + '</b></p><p>Data tablet per: <b>' + (ix.ts ? esc(fdt(ix.ts)) : '-') + '</b><br>Terakhir diperbarui di HP: <b>' + (st.pulled ? esc(fdt(st.pulled)) : '-') + '</b></p>' +
+      '<p class="muted small">Perubahan dari HP (kas, stok, menu, pelanggan, pembatalan) dikirim sebagai permintaan dan dijalankan oleh tablet saat tablet online (paling lama ±5 menit). Penjualan, shift, pengguna, dan setelan hanya bisa diatur dari tablet.</p>' +
+      ((ix.log || []).length ? '<h4 class="mt">Riwayat permintaan</h4><table class="tbl compact"><tbody>' + ix.log.slice(0, 10).map(l => '<tr><td>' + esc(fdt(l.at)) + '</td><td>' + esc(l.label) + '</td><td>' + (l.ok ? '<span class="badge green">Diterapkan</span>' : '<span class="badge red">Ditolak</span><br><small>' + esc(l.msg) + '</small>') + '</td></tr>').join('') + '</tbody></table>' : '') +
+      '<div class="modal-actions"><button class="btn danger left" data-act="hp-exit">Keluar dari mode HP</button><button class="btn primary" data-act="hp-pull">Perbarui sekarang</button></div></div>' +
+      '<p class="muted center small">Developed by iartech · v' + APP_VER + '</p>';
+  }
   function pageSetelan() {
+    if (isHp()) return pageSetelanHp();
     const c = cfg();
     return backupBanner() + '<header class="ph"><h2 class="script">Setelan</h2></header><div class="two-col"><div>' +
       '<form class="card padded" data-form="profil"><h3>Profil Usaha & Struk</h3>' +
@@ -1109,6 +1123,7 @@
       '<div class="grid2"><div><label class="lbl">Jumlah cup untuk 1 voucher</label><input class="inp" type="number" name="memTarget" min="1" max="50" step="1" value="' + memberCfg().target + '"></div>' +
       '<div><label class="lbl">Potongan voucher untuk 1 cup (%)</label><input class="inp" type="number" name="memPct" min="1" max="100" step="1" value="' + memberCfg().pct + '"></div></div>' +
       '<button class="btn primary mt">Simpan Setelan</button></form>' +
+      syncCard() +
       '<div class="card padded"><h3>Backup & Pemulihan</h3><p class="muted">File backup <b>dikunci dengan kata sandi</b>. Simpan file-nya di tempat lain (Drive, flashdisk) dan catat kata sandinya di tempat aman.</p>' +
       '<p>Backup terakhir: <b>' + (S.meta.backup ? esc(fdt(S.meta.backup.ts)) : 'belum pernah') + '</b></p>' +
       '<button class="btn primary" data-act="backup">Download backup</button> <label class="btn file-btn">Pulihkan dari backup<input type="file" accept=".json,.rjk,application/json" data-change="restore-file" hidden></label>' +
@@ -1887,6 +1902,342 @@
     $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' && !$('#modal form')) closeModal(); });
   }
 
+  /* ---------- PANTAU DARI HP: sinkron terenkripsi lewat Cloudflare ----------
+   * Tablet = data utama. Tiap 5 menit tablet:
+   *   1) mengambil & menjalankan "permintaan perubahan" dari HP (dicek dulu agar tidak bentrok),
+   *   2) mengirim data yang berubah (dipotong per hari) ke server.
+   * HP = cermin data tablet. Perubahan di HP dikirim sebagai permintaan, dijalankan oleh tablet.
+   * Semua isi dikunci (AES-GCM 256) dengan kunci dari kata sandi pemantauan; server tidak bisa membacanya.
+   */
+  const SYNC_DB = 'renjana-sync', SYNC_EVERY = 5 * 60 * 1000;
+  const REMOTE_STORES = ['bahan', 'menu', 'kas', 'mutasi', 'pelanggan', 'trx'];
+  const STORE_LBL = { bahan: 'Stok bahan', menu: 'Menu', kas: 'Kas', mutasi: 'Riwayat stok', pelanggan: 'Pelanggan', trx: 'Transaksi' };
+  let SY = null, syncBusy = false, syncTimer = null, syncErr = '', hpState = { loading: false, err: '' };
+  const enc8 = s => new TextEncoder().encode(s);
+  const hexOf = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+  function isHp() { return !!(SY && SY.mode === 'hp'); }
+  function isSyncTablet() { return !!(SY && SY.mode === 'tablet'); }
+
+  function syncDb() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open(SYNC_DB, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('kv')) r.result.createObjectStore('kv', { keyPath: 'id' }); };
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+  }
+  async function syGet(id) { const d = await syncDb(); return new Promise((res, rej) => { const g = d.transaction('kv').objectStore('kv').get(id); g.onsuccess = () => { res(g.result); d.close(); }; g.onerror = () => rej(g.error); }); }
+  async function sySet(o) { const d = await syncDb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(o); t.oncomplete = () => { res(); d.close(); }; t.onerror = () => rej(t.error); }); }
+  async function syClear() { const d = await syncDb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').clear(); t.oncomplete = () => { res(); d.close(); }; t.onerror = () => rej(t.error); }); }
+
+  // Alamat server: https://<nama>.workers.dev (localhost hanya untuk pengujian)
+  function cleanSyncUrl(u) {
+    u = String(u || '').trim().replace(/\/+$/, '');
+    let x; try { x = new URL(u); } catch (e) { throw new Error('Alamat server tidak valid. Contoh: https://renjana-sync.namaanda.workers.dev'); }
+    const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /^(localhost|127\.0\.0\.1)$/.test(x.hostname);
+    if (!local && (x.protocol !== 'https:' || !/\.workers\.dev$/.test(x.hostname))) throw new Error('Alamat server harus https dan berakhiran .workers.dev');
+    if (x.pathname !== '/' && x.pathname !== '') throw new Error('Cukup alamat utamanya saja, tanpa /… di belakang.');
+    return x.origin;
+  }
+  // Kunci enkripsi + token dari kata sandi (PBKDF2 310.000x). Kata sandi tidak pernah disimpan.
+  async function deriveSync(pass, url) {
+    const base = await crypto.subtle.importKey('raw', enc8(pass), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc8('renjana-sync-v1|' + new URL(url).host), iterations: 310000 }, base, 512));
+    const key = await crypto.subtle.importKey('raw', bits.slice(0, 32), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    const token = hexOf(bits.slice(32));
+    bits.fill(0);
+    return { key, token, allow: hexOf(await crypto.subtle.digest('SHA-256', enc8(token))) };
+  }
+  async function gz(u8, dir) {
+    const S2 = dir ? window.CompressionStream : window.DecompressionStream; if (!S2) return null;
+    return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new S2('gzip'))).arrayBuffer());
+  }
+  // Format: [1 byte: 1=gzip 0=polos][12 byte IV][isi terenkripsi]. Nama potongan ikut dikunci (AAD) supaya tidak bisa ditukar.
+  async function seal(obj, name) {
+    const raw = enc8(JSON.stringify(obj)), z = await gz(raw, true), body = z || raw, iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc8(name) }, SY.key, body));
+    const out = new Uint8Array(13 + ct.length); out[0] = z ? 1 : 0; out.set(iv, 1); out.set(ct, 13); return out;
+  }
+  async function unseal(buf, name) {
+    const u = new Uint8Array(buf); if (u.length < 30) throw new Error('Data rusak');
+    let pt;
+    try { pt = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.slice(1, 13), additionalData: enc8(name) }, SY.key, u.slice(13))); }
+    catch (e) { throw new Error('Data tidak bisa dibuka — kata sandi pemantauan berbeda dengan tablet.'); }
+    if (u[0] === 1) { const z = await gz(pt, false); if (!z) throw new Error('Browser ini belum mendukung data terkompresi. Perbarui iOS / Chrome.'); pt = z; }
+    return JSON.parse(new TextDecoder().decode(pt));
+  }
+  async function api(method, path, body) {
+    if (!navigator.onLine) throw new Error('Perangkat sedang offline.');
+    let r;
+    try { r = await fetch(SY.url + path, { method, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', headers: Object.assign({ Authorization: 'Bearer ' + SY.token }, body ? { 'Content-Type': 'application/octet-stream' } : {}), body }); }
+    catch (e) { throw new Error('Server sinkron tidak bisa dihubungi. Cek internet / alamat server.'); }
+    if (r.status === 401) throw new Error('Ditolak server: kode izin di Cloudflare belum dipasang, atau kata sandi pemantauan berbeda.');
+    if (r.status === 503) throw new Error('Server belum selesai diatur (KV / ALLOWED_HASH).');
+    if (r.status === 429) throw new Error('Antrean perubahan penuh. Nyalakan internet tablet dulu.');
+    if (!r.ok && r.status !== 404) throw new Error('Server sinkron error (' + r.status + ').');
+    return r;
+  }
+  function stable(v) {
+    if (Array.isArray(v)) return '[' + v.map(x => stable(x === undefined ? null : x)).join(',') + ']';
+    if (v && typeof v === 'object') return '{' + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+    return JSON.stringify(v === undefined ? null : v);
+  }
+  async function hashOf(v) { return hexOf(await crypto.subtle.digest('SHA-256', enc8(stable(v)))); }
+  function dayName(ts) { return 'd' + dkey(ts).replace(/-/g, ''); }
+
+  /* --- TABLET --- */
+  async function applyRemoteOp(op) {
+    if (!op || typeof op.id !== 'string' || !Array.isArray(op.ops) || !op.ops.length || op.ops.length > 300) throw new Error('Format permintaan tidak valid.');
+    const u = S.users.find(x => x.id === op.userId);
+    if (!u || u.role !== 'owner' || u.aktif === false) throw new Error('Pengirim bukan owner yang aktif.');
+    const ops = [];
+    for (const it of op.ops) {
+      const [s, o, del, bh] = it || [];
+      if (REMOTE_STORES.indexOf(s) < 0) throw new Error('Jenis data "' + s + '" tidak boleh diubah dari HP.');
+      if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !o.id || o.id.length > 80) throw new Error('Data tidak valid.');
+      const cur = await getOne(s, o.id);
+      if (bh == null) {
+        if (cur) throw new Error('Data sudah ada di tablet.');
+        if (s === 'trx' || del) throw new Error('Transaksi baru hanya bisa dibuat di tablet kasir.');
+      } else {
+        if (!cur) throw new Error('Data yang diubah tidak ada di tablet.');
+        if (await hashOf(cur) !== bh) throw new Error('Data ini sudah berubah di tablet (mis. ada penjualan) sejak HP terakhir diperbarui. Tekan Perbarui di HP lalu ulangi.');
+      }
+      ops.push([s, sanitize(o, ''), !!del]);
+    }
+    await commitLocal(ops);
+  }
+  async function buildChunks() {
+    const meta = {}; Object.keys(S.meta).forEach(k => { if (!/^lock|^draft$/.test(k)) meta[k] = S.meta[k]; });
+    const out = { master: { meta, users: S.users, bahan: S.bahan, menu: S.menu, shift: S.shift, pelanggan: S.pelanggan } };
+    for (const s of ['trx', 'kas', 'mutasi']) {
+      (await idbAll(s)).forEach(r => { const n = dayName(num(r.ts)); (out[n] = out[n] || { trx: [], kas: [], mutasi: [] })[s].push(r); });
+    }
+    return out;
+  }
+  async function tabletSync(manual) {
+    if (!isSyncTablet() || syncBusy) return;
+    if (!navigator.onLine) { syncErr = 'Tablet offline — akan dikirim saat internet tersambung.'; return; }
+    syncBusy = true;
+    try {
+      // 1) jalankan permintaan dari HP
+      const st = (await syGet('state')) || { id: 'state', hashes: {}, log: [], lastIndex: 0 };
+      const list = await (await api('GET', '/ops')).json();
+      let applied = 0;
+      for (const it of (Array.isArray(list) ? list : []).slice(0, 100)) {
+        if (!it || typeof it.id !== 'string' || !/^[a-zA-Z0-9-]{8,64}$/.test(it.id)) continue;
+        if (st.log.some(l => l.id === it.id)) { await api('DELETE', '/ops/' + it.id); continue; }
+        let op = null, res;
+        try { op = await unseal(b64d(it.data), 'op:' + it.id); if (op.id !== it.id) throw new Error('ID tidak cocok.'); await applyRemoteOp(op); res = { ok: true, msg: 'Diterapkan' }; applied++; }
+        catch (e) { res = { ok: false, msg: e.message || 'Gagal' }; }
+        st.log.unshift({ id: it.id, ts: op ? num(op.ts) : 0, label: op ? str(op.label, 80) : 'Permintaan', by: op ? str(op.userNama, 40) : '', ok: res.ok, msg: res.msg, at: Date.now() });
+        st.log = st.log.slice(0, 60);
+        await sySet(st);
+        await api('DELETE', '/ops/' + it.id);
+      }
+      if (applied) { toast(applied + ' perubahan dari HP diterapkan', 'ok'); if (session && !$('#modal form')) renderMain(); }
+      // 2) kirim data yang berubah
+      const ch = await buildChunks(), names = Object.keys(ch), idx = {};
+      let sent = 0;
+      for (const n of names) {
+        const h = await hashOf(ch[n]); idx[n] = h;
+        if (st.hashes[n] === h) continue;
+        if (sent >= 120) continue; // sisanya dikirim di putaran berikutnya
+        await api('PUT', '/c/' + n, await seal(ch[n], 'c:' + n)); st.hashes[n] = h; sent++;
+        await sySet(st);
+      }
+      const done = names.every(n => st.hashes[n] === idx[n]);
+      const sig = await hashOf({ idx, log: st.log.slice(0, 30) });
+      if (done && (sig !== st.indexSig || Date.now() - num(st.lastIndex) > 30 * 60 * 1000 || manual)) {
+        const index = { v: 1, app: APP_VER, usaha: cfg().usaha, ts: Date.now(), chunks: idx, log: st.log.slice(0, 30) };
+        await api('PUT', '/c/index', await seal(index, 'c:index'));
+        st.indexSig = sig; st.lastIndex = index.ts;
+      }
+      st.lastOk = Date.now(); await sySet(st);
+      syncErr = '';
+      if (manual) toast(sent ? 'Terkirim ' + sent + ' bagian data ke server.' : 'Data di server sudah terbaru.', 'ok');
+    } catch (e) {
+      syncErr = e.message || String(e);
+      if (manual) throw e;
+    } finally { syncBusy = false; if (page === 'setelan' && session && !$('#modal form')) renderMain(); }
+  }
+
+  /* --- HP --- */
+  async function mirrorWrite(fn) {
+    return new Promise((res, rej) => {
+      const t = db.transaction(STORES, 'readwrite'); fn(t);
+      t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('Gagal menyimpan'));
+    });
+  }
+  async function hpPull(manual) {
+    if (!isHp() || hpState.loading) return;
+    hpState.loading = true; hpState.err = '';
+    if (!S.users.length) render();
+    try {
+      const r = await api('GET', '/c/index');
+      if (r.status === 404) throw new Error('Tablet belum pernah mengirim data. Aktifkan "Pantau dari HP" di Setelan tablet dan pastikan tablet online.');
+      const idx = await unseal(await r.arrayBuffer(), 'c:index');
+      const st = (await syGet('state')) || { id: 'state', hashes: {}, pending: [] };
+      const want = Object.keys(idx.chunks || {}).filter(n => /^(master|d\d{8})$/.test(n));
+      const need = want.filter(n => st.hashes[n] !== idx.chunks[n]);
+      for (const n of need) {
+        const rr = await api('GET', '/c/' + n); if (rr.status === 404) continue;
+        const data = await unseal(await rr.arrayBuffer(), 'c:' + n);
+        if (n === 'master') {
+          const keep = Object.values(S.meta).filter(m => /^lock|^draft$/.test(m.id));
+          await mirrorWrite(t => {
+            ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan'].forEach(s => t.objectStore(s).clear());
+            Object.values(data.meta || {}).forEach(m => { if (m && typeof m.id === 'string') t.objectStore('meta').put(m); });
+            keep.forEach(m => t.objectStore('meta').put(m));
+            ['users', 'bahan', 'menu', 'shift', 'pelanggan'].forEach(s => (data[s] || []).forEach(o => { if (o && typeof o.id === 'string') t.objectStore(s).put(o); }));
+          });
+        } else {
+          const k = n.slice(1), a = new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6, 8)).getTime(), b = a + 864e5 - 1;
+          const olds = {}; for (const s of ['trx', 'kas', 'mutasi']) olds[s] = await idbAll(s, 'ts', IDBKeyRange.bound(a, b));
+          await mirrorWrite(t => ['trx', 'kas', 'mutasi'].forEach(s => {
+            olds[s].forEach(o => t.objectStore(s).delete(o.id));
+            (data[s] || []).forEach(o => { if (o && typeof o.id === 'string') t.objectStore(s).put(o); });
+          }));
+        }
+        st.hashes[n] = idx.chunks[n]; await sySet(st);
+      }
+      const doneIds = new Set((idx.log || []).map(l => l.id));
+      st.pending = (st.pending || []).filter(p => !doneIds.has(p.id) && Date.now() - p.ts < 30 * 864e5);
+      st.index = { ts: idx.ts, log: idx.log || [], usaha: idx.usaha }; st.pulled = Date.now();
+      await sySet(st); SY.state = st;
+      await loadAll();
+      if (manual) toast(need.length ? 'Data diperbarui dari tablet.' : 'Sudah data terbaru.', 'ok');
+    } catch (e) { hpState.err = e.message || String(e); if (manual) toast(hpState.err, 'err'); }
+    finally { hpState.loading = false; if (!session) render(); else if (!$('#modal form')) renderMain(); }
+  }
+  // Di HP: perubahan dikirim ke server sebagai permintaan, lalu juga dicatat di cermin HP (sementara).
+  async function hpCommit(ops) {
+    const remote = ops.filter(o => o[0] !== 'meta');
+    if (remote.length) {
+      if (!session || session.role !== 'owner') throw new Error('Hanya owner yang bisa mengubah data dari HP.');
+      const items = [];
+      for (const [s, o, del] of remote) {
+        if (REMOTE_STORES.indexOf(s) < 0) throw new Error('Perubahan ini hanya bisa dilakukan di tablet kasir.');
+        const base = await getOne(s, o.id);
+        if (s === 'trx' && !base) throw new Error('Transaksi baru hanya bisa dibuat di tablet kasir.');
+        items.push([s, o, !!del, base ? await hashOf(base) : null]);
+      }
+      const kinds = Array.from(new Set(remote.map(o => STORE_LBL[o[0]])));
+      const k1 = remote.find(o => o[0] === 'kas'), label = kinds.join(' + ') + (k1 ? ': ' + str(k1[1].kategori, 30) + ' ' + rp(num(k1[1].jumlah)) : '');
+      const op = { id: uid(), ts: Date.now(), userId: session.id, userNama: session.nama, label, ops: items };
+      await api('POST', '/ops?id=' + encodeURIComponent(op.id), await seal(op, 'op:' + op.id));
+      const st = (await syGet('state')) || { id: 'state', hashes: {}, pending: [] };
+      (st.pending = st.pending || []).unshift({ id: op.id, ts: op.ts, label }); st.pending = st.pending.slice(0, 100);
+      await sySet(st); SY.state = st;
+    }
+    await commitLocal(ops);
+  }
+  function hpBar() {
+    const st = SY.state || {}, ix = st.index || {}, pend = st.pending || [];
+    const rej = (ix.log || []).filter(l => !l.ok && Date.now() - num(l.at) < 3 * 864e5).slice(0, 3);
+    const age = ix.ts ? Math.round((Date.now() - ix.ts) / 60000) : null;
+    return '<div class="hp-bar"><div><b>Mode HP</b> · data tablet per ' + (ix.ts ? esc(fdt(ix.ts)) : '-') + (age != null && age > 15 ? ' <span class="badge red">' + (age > 120 ? Math.round(age / 60) + ' jam' : age + ' mnt') + ' lalu — tablet offline?</span>' : '') +
+      (hpState.err ? '<br><small class="err-text">' + esc(hpState.err) + '</small>' : '') + '</div><button class="btn sm" data-act="hp-pull"' + (hpState.loading ? ' disabled' : '') + '>' + (hpState.loading ? 'Memperbarui…' : 'Perbarui') + '</button></div>' +
+      (pend.length ? '<div class="hp-note">' + pend.length + ' perubahan menunggu diterima tablet: ' + pend.slice(0, 3).map(p => esc(p.label)).join(' · ') + (pend.length > 3 ? ' …' : '') + '</div>' : '') +
+      rej.map(l => '<div class="hp-note err">Ditolak tablet: <b>' + esc(l.label) + '</b> — ' + esc(l.msg) + '</div>').join('');
+  }
+  function viewHpWait() {
+    return '<div class="auth"><div class="auth-box"><img class="logo" src="icons/logo.png" alt=""><h1 class="wordmark">Mode HP</h1>' +
+      (hpState.loading ? '<p class="muted center">Mengambil data dari tablet…</p>' : '<p class="err-text center">' + esc(hpState.err || 'Belum ada data.') + '</p><button class="btn primary block mt" data-act="hp-pull">Coba lagi</button>') +
+      '<button class="btn block mt" data-act="hp-exit">Keluar dari mode HP</button><p class="muted center small mt">Developed by iartech · v' + APP_VER + '</p></div></div>';
+  }
+  function hpSetupModal() {
+    openModal('<form data-form="hp-setup" autocomplete="off"><h3>Pakai HP ini untuk memantau tablet</h3>' +
+      '<p class="muted small">Isi sama persis dengan yang dipasang di Setelan tablet → Pantau dari HP.</p>' +
+      '<label class="lbl">Alamat server</label><input class="inp" name="url" required placeholder="https://renjana-sync.xxx.workers.dev" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+      '<label class="lbl">Kata sandi pemantauan</label><input class="inp" name="pass" type="password" required minlength="12" autocomplete="off">' +
+      '<p class="muted small">Kata sandi tidak disimpan. Yang disimpan di HP hanya kunci yang tidak bisa dibaca ulang.</p>' +
+      '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Hubungkan</button></div></form>');
+  }
+  function syncCard() {
+    if (isHp()) return '';
+    const st = SY && SY.stateT || {};
+    if (!isSyncTablet()) {
+      return '<div class="card padded"><h3>Pantau dari HP</h3><p class="muted">Kirim data tablet ke server Cloudflare Anda (terkunci dengan kata sandi) supaya bisa dicek dan diubah dari HP. Tablet tetap menjadi data utama.</p>' +
+        '<form data-form="sync-setup" autocomplete="off"><label class="lbl">Alamat server (Cloudflare Worker)</label><input class="inp" name="url" required placeholder="https://renjana-sync.xxx.workers.dev" autocapitalize="off" spellcheck="false">' +
+        '<div class="grid2"><div><label class="lbl">Kata sandi pemantauan (min. 12 karakter)</label><input class="inp" name="pass" type="password" required minlength="12" autocomplete="new-password"></div>' +
+        '<div><label class="lbl">Ulangi kata sandi</label><input class="inp" name="pass2" type="password" required minlength="12" autocomplete="new-password"></div></div>' +
+        '<p class="muted small">Kata sandi ini <b>berbeda</b> dari PIN. Simpan di Bitwarden / tempat aman. Kalau lupa, data di server tidak bisa dibuka — tinggal pasang ulang.</p>' +
+        '<button class="btn primary mt">Aktifkan</button></form></div>';
+    }
+    return '<div class="card padded"><h3>Pantau dari HP</h3>' +
+      '<p>Server: <b>' + esc(SY.url) + '</b></p>' +
+      '<p>Terakhir terkirim: <b>' + (st.lastOk ? esc(fdt(st.lastOk)) : 'belum pernah') + '</b>' + (syncBusy ? ' <span class="muted">(sedang mengirim…)</span>' : '') + '</p>' +
+      (syncErr ? '<p class="err-text">' + esc(syncErr) + '</p>' : '') +
+      '<label class="lbl">Kode izin server (pasang di Cloudflare sebagai secret <b>ALLOWED_HASH</b>)</label><textarea class="inp code" readonly rows="2">' + esc(SY.allow) + '</textarea>' +
+      ((st.log || []).length ? '<h4 class="mt">Perubahan dari HP</h4><table class="tbl compact"><tbody>' + st.log.slice(0, 8).map(l => '<tr><td>' + esc(fdt(l.at)) + '</td><td>' + esc(l.by) + '</td><td>' + esc(l.label) + '</td><td>' + (l.ok ? '<span class="badge green">Diterapkan</span>' : '<span class="badge red">Ditolak</span><br><small>' + esc(l.msg) + '</small>') + '</td></tr>').join('') + '</tbody></table>' : '') +
+      '<div class="modal-actions"><button class="btn danger left" data-act="sync-off">Matikan</button><button class="btn primary" data-act="sync-now">Kirim sekarang</button></div></div>';
+  }
+  async function loadSync() {
+    try { SY = (await syGet('cfg')) || null; } catch (e) { SY = null; }
+    if (SY && (!SY.key || !SY.token || !SY.url)) SY = null;
+    if (SY) { try { const st = await syGet('state'); if (isHp()) SY.state = st || {}; else SY.stateT = st || {}; } catch (e) { /* abaikan */ } }
+  }
+  function startSync() {
+    if (syncTimer) clearInterval(syncTimer);
+    if (isSyncTablet()) {
+      const run = async () => { await tabletSync(false); try { SY.stateT = (await syGet('state')) || {}; } catch (e) { /* abaikan */ } };
+      setTimeout(run, 8000); syncTimer = setInterval(run, SYNC_EVERY);
+      window.addEventListener('online', () => setTimeout(run, 3000));
+    } else if (isHp()) {
+      hpPull(false); syncTimer = setInterval(() => { if (document.visibilityState === 'visible') hpPull(false); }, SYNC_EVERY);
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - num(SY.state && SY.state.pulled) > 60000) hpPull(false); });
+    }
+  }
+  function deleteDb(name) { return new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); }); }
+
+  Object.assign(ACT, {
+    'hp-setup'() { hpSetupModal(); },
+    async 'hp-pull'() { await hpPull(true); },
+    async 'hp-exit'() {
+      if (!confirm('Keluar dari mode HP? Salinan data di HP ini akan dihapus. Data di tablet tidak terpengaruh.')) return;
+      if (db) db.close(); await syClear(); await deleteDb('renjana-pantau'); location.reload();
+    },
+    async 'sync-now'() { requireOwner(); toast('Mengirim…'); await tabletSync(true); SY.stateT = (await syGet('state')) || {}; renderMain(); },
+    async 'sync-off'() {
+      requireOwner();
+      const wipe = confirm('Hapus juga semua data Renjana di server Cloudflare?\n\nOK = matikan & hapus data di server\nBatal = jangan matikan');
+      if (!wipe) return;
+      try { await api('DELETE', '/all'); } catch (e) { if (!confirm('Data di server gagal dihapus (' + e.message + '). Tetap matikan di tablet?')) return; }
+      if (syncTimer) clearInterval(syncTimer);
+      await syClear(); SY = null; syncErr = ''; renderMain(); toast('Pantau dari HP dimatikan.', 'ok');
+    },
+  });
+  Object.assign(FORM, {
+    async 'sync-setup'(f, fd) {
+      requireOwner();
+      const url = cleanSyncUrl(fd.get('url')), pass = String(fd.get('pass') || '');
+      if (pass.length < 12) throw new Error('Kata sandi minimal 12 karakter.');
+      if (pass !== String(fd.get('pass2') || '')) throw new Error('Kata sandi tidak sama.');
+      if (/^(.)\1+$/.test(pass) || /^(0123456789|1234567890|qwertyuiop)/i.test(pass)) throw new Error('Kata sandi terlalu mudah ditebak.');
+      toast('Menyiapkan kunci…');
+      const d = await deriveSync(pass, url);
+      await syClear();
+      SY = { id: 'cfg', mode: 'tablet', url, key: d.key, token: d.token, allow: d.allow, at: Date.now() };
+      await sySet(SY); SY.stateT = {}; syncErr = 'Belum terkirim. Pasang kode izin di Cloudflare, lalu tekan Kirim sekarang.';
+      startSync(); renderMain(); toast('Aktif. Salin kode izin server ke Cloudflare.', 'ok');
+    },
+    async 'hp-setup'(f, fd) {
+      const url = cleanSyncUrl(fd.get('url')), pass = String(fd.get('pass') || '');
+      if (pass.length < 12) throw new Error('Kata sandi minimal 12 karakter.');
+      toast('Menghubungkan…');
+      const d = await deriveSync(pass, url), prev = SY;
+      SY = { id: 'cfg', mode: 'hp', url, key: d.key, token: d.token, allow: d.allow, at: Date.now() };
+      try {
+        const r = await api('GET', '/c/index');
+        if (r.status === 404) throw new Error('Server bisa dihubungi, tapi tablet belum pernah mengirim data. Tekan "Kirim sekarang" di Setelan tablet.');
+        await unseal(await r.arrayBuffer(), 'c:index');
+      } catch (e) { SY = prev; throw e; }
+      await syClear(); await sySet(SY);
+      closeModal(); toast('Terhubung. Mengambil data…', 'ok');
+      setTimeout(() => location.reload(), 600);
+    },
+  });
+
   /* ---------- pembaruan aplikasi ---------- */
   let swReg = null;
   function showUpdateBanner() {
@@ -1914,6 +2265,8 @@
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) showUpdateBanner(); had = true; });
       navigator.serviceWorker.register('sw.js').then(reg => { swReg = reg; setInterval(() => { if (navigator.onLine) reg.update().catch(() => {}); }, 60 * 60 * 1000); }).catch(() => {});
     }
+    await loadSync();
+    if (isHp()) DB_NAME = 'renjana-pantau';
     try { db = await openDB(); await loadAll(); }
     catch (e) { $('#app').innerHTML = '<p class="pad">Gagal membuka database: ' + esc(e.message) + '</p>'; return; }
     const d = S.meta.draft;
@@ -1924,7 +2277,7 @@
       member = pelById(d.member) ? d.member : null; useVoucher = !!(member && d.useVoucher);
     }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    bindEvents(); render();
+    bindEvents(); render(); startSync();
   }
   init();
 })();
