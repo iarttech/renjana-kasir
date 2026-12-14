@@ -5,7 +5,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.13.1';
+  const APP_VER = '1.13.2';
   let DB_NAME = 'renjana-kasir'; const DB_VER = 3; // di HP pemantau memakai 'renjana-pantau' (salinan)
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -821,7 +821,8 @@
       if (!marks.length) return null;
       const start = Math.min.apply(null, marks.map(m => num(m.ts))), since = ms.filter(m => num(m.ts) >= start);
       const masuk = sum(since.filter(m => m.jenis === 'masuk' && m.status !== 'batal'), 'qty');
-      const laku = -sum(since.filter(m => m.jenis === 'jual' || m.jenis === 'void'), 'qty');
+      // Roti yang terjual sebelum stok titipan dicatat (stok sempat minus) ikut dihitung laku.
+      const before = r3(num(b.stok) - sum(since, 'qty')), laku = -sum(since.filter(m => m.jenis === 'jual' || m.jenis === 'void'), 'qty') + (before < 0 ? -before : 0);
       const keluar = -sum(since.filter(m => ['retur', 'rusak', 'pakai'].indexOf(m.jenis) >= 0), 'qty');
       const harus = Math.round(Math.max(0, laku) * num(b.harga)), paid = sum(kas.filter(k => k.titipBahanId === b.id && num(k.ts) >= start), 'jumlah');
       return { b, start, masuk: r3(masuk) + 0, laku: r3(laku) + 0, keluar: r3(keluar) + 0, harus, paid, sisa: harus - paid };
