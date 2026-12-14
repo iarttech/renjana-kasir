@@ -5,7 +5,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.11.0';
+  const APP_VER = '1.12.0';
   let DB_NAME = 'renjana-kasir'; const DB_VER = 3; // di HP pemantau memakai 'renjana-pantau' (salinan)
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -20,7 +20,7 @@
     ['kasir', 'Kasir', 'cup', 'all'], ['trx', 'Transaksi', 'receipt', 'all'], ['member', 'Pelanggan', 'users', 'all'], ['kas', 'Kas', 'cash', 'all'], ['stok', 'Stok', 'box', 'all'],
     ['menu', 'Menu', 'list', 'owner'], ['laporan', 'Laporan', 'chart', 'owner'], ['setelan', 'Setelan', 'sliders', 'owner'],
   ];
-  const NUM_KEYS = ['ts', 'stok', 'min', 'harga', 'qty', 'subtotal', 'diskon', 'total', 'hpp', 'bayar', 'kembali', 'jumlah', 'nilai', 'modalAwal', 'openTs', 'closeTs',
+  const NUM_KEYS = ['ts', 'utang', 'dibayar', 'stok', 'min', 'harga', 'qty', 'subtotal', 'diskon', 'total', 'hpp', 'bayar', 'kembali', 'jumlah', 'nilai', 'modalAwal', 'openTs', 'closeTs',
     'expected', 'fisik', 'selisih', 'cups', 'vUsed', 'visits', 'lastTs', 'cupMember', 'diskonMember', 'stampAfter', 'vAvailAfter', 'target', 'pct', 'prevHarga', 'n', 'tunai', 'non', 'masuk', 'keluar', 'fails', 'until', 'setAt', 'voidTs', 'batalTs', 'maxDiskon', 'val', 'approvedPct', 'urut'];
 
   const ICONS = {
@@ -794,10 +794,19 @@
   }
 
   /* ---------- STOK ---------- */
-  function pageStok() {
-    const own = isOwner(), list = bahanSorted().sort((x, y) => (x.noStok ? 1 : 0) - (y.noStok ? 1 : 0)), nilai = list.filter(b => !b.noStok).reduce((a, b) => a + Math.max(0, num(b.stok)) * num(b.harga), 0);
+  async function utangList() { return (await idbAll('mutasi')).filter(m => m.jenis === 'masuk' && m.status !== 'batal' && num(m.utang) > 0 && !m.lunas).sort((a, b) => a.ts - b.ts); }
+  async function utangCard() {
+    const L = await utangList(); if (!L.length) return '';
+    const sisa = m => Math.max(0, num(m.utang) - num(m.dibayar)), tot = L.reduce((a, m) => a + sisa(m), 0);
+    return '<div class="card"><h3>Belum dibayar <span class="badge red">' + rp(tot) + '</span></h3><table class="tbl"><thead><tr><th>Tanggal masuk</th><th>Barang</th><th>Penitip / ket.</th><th class="num">Jumlah</th><th class="num">Nilai</th><th class="num">Sudah dibayar</th><th class="num">Sisa</th><th></th></tr></thead><tbody>' +
+      L.map(m => { const b = bahanById(m.bahanId) || { nama: '(bahan dihapus)', satuan: '' };
+        return '<tr><td>' + esc(fdt(m.ts)) + '</td><td>' + esc(b.nama) + '</td><td>' + esc(b.penitip || m.ket || '') + '</td><td class="num">' + fq(m.qty) + ' ' + esc(b.satuan) + '</td><td class="num">' + rp(m.utang) + '</td><td class="num">' + rp(m.dibayar || 0) + '</td><td class="num"><b>' + rp(sisa(m)) + '</b></td><td><button class="btn sm primary" data-act="utang-bayar" data-id="' + esc(m.id) + '">Bayar</button></td></tr>'; }).join('') +
+      '</tbody></table><p class="muted small pad-x">Untuk barang titipan: cek dulu laporan "Setoran Barang Titipan" (yang laku). Kalau ada sisa yang diretur, bayar sesuai yang laku lalu centang <b>Lunas</b>.</p></div>';
+  }
+  async function pageStok() {
+    const own = isOwner(), utang = own ? await utangCard() : '', list = bahanSorted().sort((x, y) => (x.noStok ? 1 : 0) - (y.noStok ? 1 : 0)), nilai = list.filter(b => !b.noStok).reduce((a, b) => a + Math.max(0, num(b.stok)) * num(b.harga), 0);
     return '<header class="ph"><h2 class="script">Stok Bahan</h2>' + (own ? '<button class="btn" data-act="import-open">Import Excel</button><button class="btn" data-act="bahan-new">Bahan baru</button><button class="btn" data-act="opname">Stok opname</button><button class="btn primary" data-act="stok-in">Stok masuk</button>' : '') + '</header>' +
-      '<div class="stats">' + stat('Jenis bahan', list.length) + stat('Stok menipis', lowStock().length, lowStock().length ? 'red' : 'ok') + (own ? stat('Nilai stok (HPP)', rp(nilai)) : '') + '</div>' +
+      '<div class="stats">' + stat('Jenis bahan', list.length) + stat('Stok menipis', lowStock().length, lowStock().length ? 'red' : 'ok') + (own ? stat('Nilai stok (HPP)', rp(nilai)) : '') + '</div>' + utang +
       '<div class="card"><table class="tbl"><thead><tr><th>Bahan</th><th class="num">Stok</th><th>Satuan</th><th class="num">Minimum</th>' + (own ? '<th class="num">Harga / satuan</th><th class="num">Nilai</th><th></th>' : '') + '<th>Status</th></tr></thead><tbody>' +
       (list.map(b => {
         const low = num(b.stok) <= num(b.min), ns = !!b.noStok;
@@ -827,14 +836,29 @@
   function bahanOptions(sel) { return bahanSorted().map(b => '<option value="' + esc(b.id) + '"' + (b.id === sel ? ' selected' : '') + '>' + esc(b.nama) + ' (' + esc(b.satuan) + ')</option>').join(''); }
   function stokInModal(id) {
     if (!S.bahan.length) { toast('Tambahkan bahan dulu.', 'err'); return; }
-    openModal('<form data-form="stok-in"><h3>Stok Masuk / Pembelian</h3><label class="lbl">Bahan</label><select class="inp" name="bahanId">' + bahanOptions(id) + '</select>' +
+    const b0 = bahanById(id) || bahanSorted()[0], tit = !!(b0 && b0.titipan);
+    openModal('<form data-form="stok-in"><h3>Stok Masuk / Pembelian</h3><label class="lbl">Bahan</label><select class="inp" name="bahanId" data-change="stokin-bahan">' + bahanOptions(b0 && b0.id) + '</select>' +
       '<div class="grid2"><div><label class="lbl">Jumlah masuk (satuan bahan)</label><input class="inp" type="number" name="qty" min="0.001" step="any" required autofocus></div>' +
       '<div><label class="lbl">Total harga beli (Rp)</label><input class="inp" type="number" name="total" min="0" step="1"></div></div>' +
+      '<p class="muted small" id="stokin-tit"' + (tit ? '' : ' hidden') + '>Barang titipan: total harga boleh dikosongkan — dihitung otomatis dari jumlah × harga setor.</p>' +
       '<label class="lbl">Keterangan / supplier</label><input class="inp" name="ket" maxlength="80">' +
-      '<label class="check"><input type="checkbox" name="catatKas" checked> Catat juga sebagai Kas Keluar (Belanja Bahan)</label>' +
-      '<select class="inp mt" name="metode"><option value="Non-tunai">Dibayar dari ' + esc(bankNama()) + ' (transfer / QRIS)</option><option value="Tunai">Dibayar tunai dari laci kasir</option></select>' +
+      '<label class="lbl">Pembayaran</label><div class="seg seg-col">' +
+      [['sekarang', 'Bayar sekarang', 'Langsung dicatat sebagai Kas Keluar'], ['nanti', 'Bayar nanti', 'Masuk daftar "Belum dibayar" di halaman Stok — dibayar di akhir (mis. roti titipan)'], ['tidak', 'Tidak dicatat di kas', 'Mis. stok pemberian / sudah dicatat terpisah']]
+        .map(o => '<label><input type="radio" name="bayar" value="' + o[0] + '"' + (o[0] === (tit ? 'nanti' : 'sekarang') ? ' checked' : '') + '><span>' + o[1] + '<small>' + o[2] + '</small></span></label>').join('') + '</div>' +
+      '<label class="lbl">Dibayar dari (bila bayar sekarang)</label><select class="inp" name="metode"><option value="Non-tunai">' + esc(bankNama()) + ' (transfer / QRIS)</option><option value="Tunai">Tunai dari laci kasir</option></select>' +
       '<p class="note">Contoh: susu 1 liter × 10 kotak = <b>10000</b> ml, total Rp200.000. Harga per satuan dihitung otomatis (rata-rata).</p>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
+  }
+  async function utangBayarModal(id) {
+    const m = await getOne('mutasi', id); if (!m || m.lunas || m.status === 'batal') { toast('Sudah lunas / tidak ditemukan.', 'err'); return; }
+    const b = bahanById(m.bahanId) || { nama: '-', satuan: '' }, sisa = Math.max(0, num(m.utang) - num(m.dibayar));
+    openModal('<form data-form="utang-bayar"><h3>Bayar ' + esc(b.titipan ? 'Penitip' : 'Pembelian') + '</h3><input type="hidden" name="id" value="' + esc(m.id) + '">' +
+      '<p><b>' + esc(b.nama) + '</b> ' + fq(m.qty) + ' ' + esc(b.satuan) + (b.penitip ? ' · ' + esc(b.penitip) : '') + '<br><span class="muted">Masuk ' + esc(fdt(m.ts)) + ' · nilai ' + rp(m.utang) + ' · sudah dibayar ' + rp(m.dibayar || 0) + '</span></p>' +
+      '<label class="lbl">Jumlah dibayar (Rp)</label><input class="inp lg" type="number" name="jumlah" min="0" step="1" value="' + sisa + '" required>' +
+      '<label class="lbl">Dibayar dari</label><select class="inp" name="metode">' + akunOpts('Tunai') + '</select>' +
+      '<label class="lbl">Tanggal bayar</label><input class="inp" type="date" name="tgl" value="' + todayKey() + '" max="' + todayKey() + '">' +
+      '<label class="check"><input type="checkbox" name="lunas" checked> Tandai lunas (sisa tidak perlu dibayar lagi, mis. ada yang diretur)</label>' +
+      '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan pembayaran</button></div></form>');
   }
   function stokOutModal(id) {
     const b = bahanById(id); if (!b) return;
@@ -952,7 +976,7 @@
     return '<div class="card"><h3>Setoran Barang Titipan</h3><table class="tbl"><thead><tr><th>Barang</th><th>Penitip</th><th class="num">Masuk</th><th class="num">Laku</th><th class="num">Retur</th><th class="num">Sisa sekarang</th><th class="num">Harga setor</th><th class="num">Harus dibayar</th></tr></thead><tbody>' +
       rows.map(r => '<tr><td>' + esc(r.b.nama) + '</td><td>' + esc(r.b.penitip || '-') + '</td><td class="num">' + fq(r.masuk) + '</td><td class="num"><b>' + fq(r.laku) + '</b></td><td class="num">' + fq(r.retur) + '</td><td class="num">' + fq(r.b.stok) + '</td><td class="num">' + rp(r.b.harga) + '</td><td class="num"><b>' + rp(r.setor) + '</b></td></tr>').join('') +
       '<tr class="grp"><td colspan="7"><b>Total yang harus dibayar ke penitip</b></td><td class="num"><b>' + rp(rows.reduce((x, r) => x + r.setor, 0)) + '</b></td></tr></tbody></table>' +
-      '<p class="muted small pad-x">"Laku" = terjual dikurangi transaksi yang dibatalkan, pada periode yang dipilih. Catat pembayaran di Kas → Kas keluar → kategori "Bayar Penitip".</p></div>';
+      '<p class="muted small pad-x">"Laku" = terjual dikurangi transaksi yang dibatalkan, pada periode yang dipilih. Stok titipan yang dicatat "Bayar nanti" dibayar lewat halaman <b>Stok → Belum dibayar → Bayar</b>.</p></div>';
   }
   function memberReport(ok) {
     const mt = ok.filter(t => t.memberId), vp = mt.filter(t => t.vPakai);
@@ -1477,6 +1501,7 @@
         '<div class="modal-actions"><button type="button" class="btn" data-act="close">Kembali</button><button class="btn danger">Batalkan</button></div></form>');
     },
     'kas-pindah'() { requireOwner(); kasPindahModal(); },
+    async 'utang-bayar'(el) { requireOwner(); await utangBayarModal(el.dataset.id); },
     async 'kas-kat'(el) { requireOwner(); const k = await getOne('kas', el.dataset.id); if (k && k.status !== 'batal' && !isPindah(k)) kasKatModal(k); },
     'bahan-new'() { requireOwner(); bahanModal(); },
     'bahan-edit'(el) { requireOwner(); bahanModal(el.dataset.id); },
@@ -1617,6 +1642,18 @@
       await commit([['kas', { id: uid(), ts: w.ts, jenis, kategori: kat, jumlah, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: str(fd.get('ket')), userId: session.id, userNama: session.nama, shiftId: sh && w.now ? sh.id : undefined, status: 'ok' }]]);
       closeModal(); renderMain(); toast('Kas tersimpan', 'ok');
     },
+    async 'utang-bayar'(f, fd) {
+      requireOwner();
+      const m = await getOne('mutasi', fd.get('id')); if (!m || m.lunas || m.status === 'batal') throw new Error('Sudah lunas / tidak ditemukan.');
+      const b = bahanById(m.bahanId) || { nama: '-', satuan: '' }, jumlah = Math.max(0, Math.round(num(fd.get('jumlah')))), sisa = Math.max(0, num(m.utang) - num(m.dibayar));
+      if (jumlah > sisa) throw new Error('Jumlah melebihi sisa yang belum dibayar (' + rp(sisa) + ').');
+      const lunas = !!fd.get('lunas') || jumlah >= sisa;
+      if (!jumlah && !lunas) throw new Error('Isi jumlah yang dibayar.');
+      const w = kasTs(String(fd.get('tgl') || '')), sh = openShift(), ops = [];
+      if (jumlah > 0) ops.push(['kas', { id: uid(), ts: w.ts, jenis: 'keluar', kategori: b.titipan ? 'Bayar Penitip' : 'Belanja Bahan', jumlah, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: 'Bayar ' + b.nama + ' ' + fq(m.qty) + ' ' + b.satuan + (b.penitip ? ' · ' + b.penitip : '') + ' (masuk ' + new Date(m.ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) + ')', utangRef: m.id, userId: session.id, userNama: session.nama, shiftId: sh && w.now ? sh.id : undefined, status: 'ok' }]);
+      ops.push(['mutasi', Object.assign({}, m, { dibayar: num(m.dibayar) + jumlah, lunas, lunasTs: lunas ? Date.now() : undefined })]);
+      await commit(ops); closeModal(); renderMain(); toast(lunas ? 'Lunas tercatat' : 'Pembayaran sebagian tercatat', 'ok');
+    },
     async 'kas-kat'(f, fd) {
       requireOwner();
       const k = await getOne('kas', fd.get('id')); if (!k || k.status === 'batal' || isPindah(k)) throw new Error('Catatan tidak ditemukan.');
@@ -1640,6 +1677,7 @@
       if (!k || k.status === 'batal') throw new Error('Catatan tidak ditemukan.');
       if (!alasan) throw new Error('Isi alasan.');
       const ops = [['kas', Object.assign({}, k, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]];
+      if (k.utangRef) { const m = await getOne('mutasi', k.utangRef); if (m) ops.push(['mutasi', Object.assign({}, m, { dibayar: Math.max(0, num(m.dibayar) - num(k.jumlah)), lunas: false })]); }
       const pr = k.pair ? await getOne('kas', k.pair) : null; // pindah dana: kedua sisi ikut batal
       if (pr && pr.status !== 'batal') ops.push(['kas', Object.assign({}, pr, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]);
       await commit(ops);
@@ -1658,14 +1696,17 @@
     async 'stok-in'(f, fd) {
       requireOwner();
       const b = bahanById(fd.get('bahanId')); if (!b) throw new Error('Pilih bahan.');
-      const qty = num(fd.get('qty')), total = Math.max(0, Math.round(num(fd.get('total'))));
+      const qty = num(fd.get('qty')), bayar = ['sekarang', 'nanti', 'tidak'].indexOf(fd.get('bayar')) >= 0 ? fd.get('bayar') : (fd.get('catatKas') ? 'sekarang' : 'tidak');
       if (qty <= 0) throw new Error('Jumlah masuk harus lebih dari 0.');
+      let total = Math.max(0, Math.round(num(fd.get('total'))));
+      if (!total && b.titipan && bayar !== 'tidak') total = Math.round(qty * num(b.harga)); // titipan: jumlah × harga setor
+      if (bayar === 'nanti' && !total) throw new Error('Isi total harga supaya bisa dicatat sebagai belum dibayar.');
       const lama = Math.max(0, num(b.stok)), harga = total > 0 ? (lama * num(b.harga) + total) / (lama + qty) : num(b.harga);
-      const now = Date.now(), ket = str(fd.get('ket'), 80), sh = openShift(), kasId = fd.get('catatKas') && total > 0 ? uid() : undefined;
+      const now = Date.now(), ket = str(fd.get('ket'), 80), sh = openShift(), kasId = bayar === 'sekarang' && total > 0 ? uid() : undefined;
       const ops = [['bahan', Object.assign({}, b, { stok: r3(b.stok + qty), harga: Math.round(harga * 100) / 100 })],
-        ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'masuk', qty: r3(qty), nilai: total, prevHarga: num(b.harga), kasId, ref: 'masuk', ket: ket || 'Pembelian', userNama: session.nama }]];
-      if (kasId) ops.push(['kas', { id: kasId, ts: now, jenis: 'keluar', kategori: 'Belanja Bahan', jumlah: total, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: b.nama + ' ' + fq(qty) + ' ' + b.satuan + (ket ? ' · ' + ket : ''), userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]);
-      await commit(ops); closeModal(); renderMain(); toast('Stok ' + b.nama + ' bertambah ' + fq(qty) + ' ' + b.satuan, 'ok');
+        ['mutasi', Object.assign({ id: uid(), ts: now, bahanId: b.id, jenis: 'masuk', qty: r3(qty), nilai: total, prevHarga: num(b.harga), kasId, ref: 'masuk', ket: ket || (b.titipan ? 'Titipan' + (b.penitip ? ' dari ' + b.penitip : '') : 'Pembelian'), userNama: session.nama }, bayar === 'nanti' ? { utang: total, dibayar: 0, lunas: false } : {})]];
+      if (kasId) ops.push(['kas', { id: kasId, ts: now, jenis: 'keluar', kategori: b.titipan ? 'Bayar Penitip' : 'Belanja Bahan', jumlah: total, metode: fd.get('metode') === 'Tunai' ? 'Tunai' : 'Non-tunai', ket: b.nama + ' ' + fq(qty) + ' ' + b.satuan + (ket ? ' · ' + ket : ''), userId: session.id, userNama: session.nama, shiftId: sh ? sh.id : undefined, status: 'ok' }]);
+      await commit(ops); closeModal(); renderMain(); toast('Stok ' + b.nama + ' bertambah ' + fq(qty) + ' ' + b.satuan + (bayar === 'nanti' ? ' · ' + rp(total) + ' masuk daftar Belum dibayar' : ''), 'ok');
     },
     async 'stok-out'(f, fd) {
       requireOwner();
@@ -1685,6 +1726,7 @@
       const m = await getOne('mutasi', fd.get('id')), alasan = str(fd.get('alasan'));
       if (!m || m.jenis !== 'masuk' || m.status === 'batal') throw new Error('Catatan stok masuk tidak ditemukan / sudah dibatalkan.');
       if (!alasan) throw new Error('Isi alasan pembatalan.');
+      if (num(m.dibayar) > 0) throw new Error('Stok masuk ini sudah dibayar sebagian (' + rp(m.dibayar) + '). Batalkan dulu catatan pembayarannya di halaman Kas.');
       const b = bahanById(m.bahanId); if (!b) throw new Error('Bahan sudah dihapus.');
       const now = Date.now(), newStok = r3(b.stok - m.qty);
       // kembalikan harga per satuan seperti sebelum stok masuk ini
@@ -1831,6 +1873,11 @@
     'r-from'(el) { rFrom = el.value || rFrom; renderMain(); },
     'r-to'(el) { rTo = el.value || rTo; renderMain(); },
     'rr-unit'() { updateHppPrev(); },
+    'stokin-bahan'(el) {
+      const b = bahanById(el.value), f = el.form, t = !!(b && b.titipan);
+      const r = f.querySelector('input[name=bayar][value="' + (t ? 'nanti' : 'sekarang') + '"]'); if (r) r.checked = true;
+      const h = f.querySelector('#stokin-tit'); if (h) h.hidden = !t;
+    },
     'bj-toggle'(el) { const on = el.checked; $('#bj-box').hidden = !on; $('#resep-box').hidden = on; updateHppPrev(); },
     'imp-type'(el) { if (!imp) return; imp.sheets[+el.dataset.i].type = el.value; importPreview(); },
     'import-file'(el) {
