@@ -5,7 +5,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.12.1';
+  const APP_VER = '1.12.2';
   let DB_NAME = 'renjana-kasir'; const DB_VER = 3; // di HP pemantau memakai 'renjana-pantau' (salinan)
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -855,7 +855,7 @@
     openModal('<form data-form="stok-in"><h3>Stok Masuk / Pembelian</h3><label class="lbl">Bahan</label><select class="inp" name="bahanId" data-change="stokin-bahan">' + bahanOptions(b0 && b0.id) + '</select>' +
       '<div class="grid2"><div><label class="lbl">Jumlah masuk (satuan bahan)</label><input class="inp" type="number" name="qty" min="0.001" step="any" required autofocus></div>' +
       '<div><label class="lbl">Total harga beli (Rp)</label><input class="inp" type="number" name="total" min="0" step="1"></div></div>' +
-      '<p class="muted small" id="stokin-tit"' + (tit ? '' : ' hidden') + '>Barang titipan: total harga boleh dikosongkan — dihitung otomatis dari jumlah × harga setor.</p>' +
+      '<p class="muted small" id="stokin-tit"' + (tit ? '' : ' hidden') + '>Barang titipan: total harga boleh dikosongkan — dihitung otomatis dari jumlah × harga setor. Harga per pcs mengikuti setoran terbaru (tidak dirata-rata).</p>' +
       '<label class="lbl">Keterangan / supplier</label><input class="inp" name="ket" maxlength="80">' +
       '<label class="lbl">Pembayaran</label><div class="seg seg-col">' +
       [['sekarang', 'Bayar sekarang', 'Langsung dicatat sebagai Kas Keluar'], ['nanti', 'Bayar nanti', 'Masuk daftar "Belum dibayar" di halaman Stok — dibayar di akhir (mis. roti titipan)'], ['tidak', 'Tidak dicatat di kas', 'Mis. stok pemberian / sudah dicatat terpisah']]
@@ -1728,7 +1728,8 @@
       let total = Math.max(0, Math.round(num(fd.get('total'))));
       if (!total && b.titipan && bayar !== 'tidak') total = Math.round(qty * num(b.harga)); // titipan: jumlah × harga setor
       if (bayar === 'nanti' && !total) throw new Error('Isi total harga supaya bisa dicatat sebagai belum dibayar.');
-      const lama = Math.max(0, num(b.stok)), harga = total > 0 ? (lama * num(b.harga) + total) / (lama + qty) : num(b.harga);
+      // Bahan biasa: harga per satuan dirata-rata dengan stok lama. Barang titipan: pakai harga setor terbaru (tidak dirata-rata).
+      const lama = Math.max(0, num(b.stok)), harga = total > 0 ? (b.titipan ? total / qty : (lama * num(b.harga) + total) / (lama + qty)) : num(b.harga);
       const now = Date.now(), ket = str(fd.get('ket'), 80), sh = openShift(), kasId = bayar === 'sekarang' && total > 0 ? uid() : undefined;
       const ops = [['bahan', Object.assign({}, b, { stok: r3(b.stok + qty), harga: Math.round(harga * 100) / 100 })],
         ['mutasi', Object.assign({ id: uid(), ts: now, bahanId: b.id, jenis: 'masuk', qty: r3(qty), nilai: total, prevHarga: num(b.harga), kasId, ref: 'masuk', ket: ket || (b.titipan ? 'Titipan' + (b.penitip ? ' dari ' + b.penitip : '') : 'Pembelian'), userNama: session.nama }, bayar === 'nanti' ? { utang: total, dibayar: 0, lunas: false } : {})]];
