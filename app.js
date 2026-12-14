@@ -5,7 +5,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.12.0';
+  const APP_VER = '1.12.1';
   let DB_NAME = 'renjana-kasir'; const DB_VER = 3; // di HP pemantau memakai 'renjana-pantau' (salinan)
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -794,6 +794,21 @@
   }
 
   /* ---------- STOK ---------- */
+  async function stokMasukOfKas(k) {
+    if (!k || k.jenis !== 'keluar') return null;
+    const L = await idbAll('mutasi', 'ts', IDBKeyRange.bound(num(k.ts) - 5000, num(k.ts) + 5000));
+    return L.find(m => m.kasId === k.id && m.status !== 'batal' && (m.jenis === 'masuk' || m.jenis === 'awal')) || null;
+  }
+  // Operasi pembatalan stok masuk / stok awal: stok dikurangi, harga per satuan dikembalikan, jejak koreksi dicatat.
+  function batalStokOps(m, b, alasan, now) {
+    const newStok = r3(b.stok - m.qty);
+    let harga = num(b.harga);
+    if (m.prevHarga != null) harga = num(m.prevHarga);
+    else if (newStok > 0 && num(m.nilai) > 0) harga = Math.max(0, (Math.max(0, num(b.stok)) * num(b.harga) - num(m.nilai)) / newStok);
+    return { newStok, ops: [['bahan', Object.assign({}, b, { stok: newStok, harga: Math.round(harga * 100) / 100 })],
+      ['mutasi', Object.assign({}, m, { status: 'batal', batalTs: now, batalBy: session.nama, batalReason: alasan })],
+      ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'koreksi', qty: -m.qty, nilai: -num(m.nilai), ref: 'batal:' + m.id, ket: 'Batal ' + (m.jenis === 'awal' ? 'stok awal' : 'stok masuk') + ': ' + alasan, userNama: session.nama }]] };
+  }
   async function utangList() { return (await idbAll('mutasi')).filter(m => m.jenis === 'masuk' && m.status !== 'batal' && num(m.utang) > 0 && !m.lunas).sort((a, b) => a.ts - b.ts); }
   async function utangCard() {
     const L = await utangList(); if (!L.length) return '';
@@ -889,7 +904,7 @@
       (list.map(m => { const bt = m.status === 'batal';
         return '<tr' + (bt ? ' class="void"' : '') + '><td>' + esc(fdt(m.ts)) + '</td><td>' + esc(J[m.jenis] || m.jenis) + '</td><td class="num' + (m.qty < 0 ? ' red-text' : ' ok-text') + '">' + (m.qty > 0 ? '+' : '') + fq(m.qty) + '</td><td>' + esc(m.ket) +
           (bt ? '<br><small class="err-text">Dibatalkan ' + esc(m.batalBy) + ': ' + esc(m.batalReason) + '</small>' : '') + '</td><td>' + esc(m.userNama) + '</td><td>' +
-          (m.jenis === 'masuk' && !bt && isOwner() ? '<button class="link danger" data-act="mutasi-batal" data-id="' + esc(m.id) + '">Batalkan</button>' : '') + '</td></tr>'; }).join('') || '<tr><td colspan="6" class="muted center pad">Belum ada riwayat.</td></tr>') +
+          ((m.jenis === 'masuk' || m.jenis === 'awal') && !bt && isOwner() ? '<button class="link danger" data-act="mutasi-batal" data-id="' + esc(m.id) + '">Batalkan</button>' : '') + '</td></tr>'; }).join('') || '<tr><td colspan="6" class="muted center pad">Belum ada riwayat.</td></tr>') +
       '</tbody></table></div><div class="modal-actions"><button class="btn primary" data-act="close">Tutup</button></div>', true);
   }
 
@@ -1496,7 +1511,10 @@
     'kas-new'(el) { if (!openShift() && !isOwner()) { toast('Buka shift dulu.', 'err'); return; } kasModal(el.dataset.j); },
     async 'kas-batal'(el) {
       requireOwner(); const k = await getOne('kas', el.dataset.id); if (!k || k.status === 'batal') return;
+      const m = await stokMasukOfKas(k), b = m && bahanById(m.bahanId);
       openModal('<form data-form="kas-batal"><h3>Batalkan Catatan Kas</h3><p>' + esc(k.kategori) + ' · ' + rp(k.jumlah) + ' · ' + esc(k.ket) + '</p><input type="hidden" name="id" value="' + esc(k.id) + '">' +
+        (b ? '<label class="check"><input type="checkbox" name="stokJuga" checked> Batalkan juga stok masuknya: <b>' + esc(b.nama) + ' −' + fq(m.qty) + ' ' + esc(b.satuan) + '</b> (stok ' + fq(b.stok) + ' → ' + fq(r3(b.stok - m.qty)) + ')</label>' +
+          '<p class="muted small">Hilangkan centang kalau barangnya memang ada, hanya pembayarannya yang salah.</p>' : '') +
         '<label class="lbl">Alasan</label><input class="inp" name="alasan" required maxlength="100" autofocus placeholder="cth: salah input jumlah">' +
         '<div class="modal-actions"><button type="button" class="btn" data-act="close">Kembali</button><button class="btn danger">Batalkan</button></div></form>');
     },
@@ -1518,7 +1536,7 @@
     async 'mutasi-batal'(el) {
       requireOwner();
       const m = await getOne('mutasi', el.dataset.id), b = m && bahanById(m.bahanId);
-      if (!m || !b || m.jenis !== 'masuk' || m.status === 'batal') return;
+      if (!m || !b || (m.jenis !== 'masuk' && m.jenis !== 'awal') || m.status === 'batal') return;
       const sisa = r3(b.stok - m.qty);
       openModal('<form data-form="mutasi-batal"><h3>Batalkan Stok Masuk</h3><input type="hidden" name="id" value="' + esc(m.id) + '">' +
         '<table class="tbl compact"><tr><td>Bahan</td><td class="num"><b>' + esc(b.nama) + '</b></td></tr><tr><td>Jumlah yang dibatalkan</td><td class="num red-text">-' + fq(m.qty) + ' ' + esc(b.satuan) + '</td></tr>' +
@@ -1677,11 +1695,20 @@
       if (!k || k.status === 'batal') throw new Error('Catatan tidak ditemukan.');
       if (!alasan) throw new Error('Isi alasan.');
       const ops = [['kas', Object.assign({}, k, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]];
+      let stokMsg = '';
+      if (fd.get('stokJuga')) {
+        const sm = await stokMasukOfKas(k), sb = sm && bahanById(sm.bahanId);
+        if (sm && sb) {
+          if (num(sm.dibayar) > 0) throw new Error('Stok masuk ini punya pembayaran lain. Batalkan pembayarannya dulu.');
+          const r = batalStokOps(sm, sb, 'Kas dibatalkan: ' + alasan, Date.now()); r.ops.forEach(o => ops.push(o));
+          stokMsg = ' Stok ' + sb.nama + ' sekarang ' + fq(r.newStok) + ' ' + sb.satuan + '.';
+        }
+      }
       if (k.utangRef) { const m = await getOne('mutasi', k.utangRef); if (m) ops.push(['mutasi', Object.assign({}, m, { dibayar: Math.max(0, num(m.dibayar) - num(k.jumlah)), lunas: false })]); }
       const pr = k.pair ? await getOne('kas', k.pair) : null; // pindah dana: kedua sisi ikut batal
       if (pr && pr.status !== 'batal') ops.push(['kas', Object.assign({}, pr, { status: 'batal', batalTs: Date.now(), batalBy: session.nama, batalReason: alasan })]);
       await commit(ops);
-      closeModal(); renderMain(); toast('Catatan kas dibatalkan (jejak tetap tersimpan).', 'ok');
+      closeModal(); renderMain(); toast('Catatan kas dibatalkan (jejak tetap tersimpan).' + stokMsg, 'ok');
     },
     async 'bahan-save'(f, fd) {
       requireOwner();
@@ -1724,21 +1751,14 @@
     async 'mutasi-batal'(f, fd) {
       requireOwner();
       const m = await getOne('mutasi', fd.get('id')), alasan = str(fd.get('alasan'));
-      if (!m || m.jenis !== 'masuk' || m.status === 'batal') throw new Error('Catatan stok masuk tidak ditemukan / sudah dibatalkan.');
+      if (!m || (m.jenis !== 'masuk' && m.jenis !== 'awal') || m.status === 'batal') throw new Error('Catatan stok masuk tidak ditemukan / sudah dibatalkan.');
       if (!alasan) throw new Error('Isi alasan pembatalan.');
       if (num(m.dibayar) > 0) throw new Error('Stok masuk ini sudah dibayar sebagian (' + rp(m.dibayar) + '). Batalkan dulu catatan pembayarannya di halaman Kas.');
       const b = bahanById(m.bahanId); if (!b) throw new Error('Bahan sudah dihapus.');
-      const now = Date.now(), newStok = r3(b.stok - m.qty);
-      // kembalikan harga per satuan seperti sebelum stok masuk ini
-      let harga = num(b.harga);
-      if (m.prevHarga != null) harga = num(m.prevHarga);
-      else if (newStok > 0 && num(m.nilai) > 0) harga = Math.max(0, (Math.max(0, num(b.stok)) * num(b.harga) - num(m.nilai)) / newStok);
-      const ops = [['bahan', Object.assign({}, b, { stok: newStok, harga: Math.round(harga * 100) / 100 })],
-        ['mutasi', Object.assign({}, m, { status: 'batal', batalTs: now, batalBy: session.nama, batalReason: alasan })],
-        ['mutasi', { id: uid(), ts: now, bahanId: b.id, jenis: 'koreksi', qty: -m.qty, nilai: -num(m.nilai), ref: 'batal:' + m.id, ket: 'Batal stok masuk: ' + alasan, userNama: session.nama }]];
+      const now = Date.now(), r = batalStokOps(m, b, alasan, now), newStok = r.newStok, ops = r.ops;
       // batalkan juga catatan kas belanjanya
       let k = m.kasId ? await getOne('kas', m.kasId) : null;
-      if (!k && num(m.nilai) > 0) k = (await idbAll('kas', 'ts', IDBKeyRange.only(m.ts))).find(x => x.kategori === 'Belanja Bahan' && num(x.jumlah) === num(m.nilai));
+      if (!k && num(m.nilai) > 0 && m.jenis === 'masuk') k = (await idbAll('kas', 'ts', IDBKeyRange.only(m.ts))).find(x => (x.kategori === 'Belanja Bahan' || x.kategori === 'Bayar Penitip') && num(x.jumlah) === num(m.nilai));
       if (k && k.status !== 'batal') ops.push(['kas', Object.assign({}, k, { status: 'batal', batalTs: now, batalBy: session.nama, batalReason: 'Stok masuk dibatalkan: ' + alasan })]);
       await commit(ops); renderMain(); await mutasiModal(b.id);
       toast('Stok masuk dibatalkan. Stok ' + b.nama + ' sekarang ' + fq(newStok) + ' ' + b.satuan + '.', 'ok');
