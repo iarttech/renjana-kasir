@@ -5,7 +5,7 @@
  */
 'use strict';
 (function () {
-  const APP_VER = '1.13.3';
+  const APP_VER = '1.14.0';
   let DB_NAME = 'renjana-kasir'; const DB_VER = 3; // di HP pemantau memakai 'renjana-pantau' (salinan)
   const STORES = ['meta', 'users', 'bahan', 'menu', 'trx', 'kas', 'mutasi', 'shift', 'pelanggan'];
   const MEM = ['meta', 'users', 'bahan', 'menu', 'shift', 'pelanggan']; // data kecil, disimpan di memori. trx/kas/mutasi dibaca dari database sesuai kebutuhan.
@@ -74,7 +74,7 @@
   /* ---------- state ---------- */
   const S = { meta: {}, users: [], bahan: [], menu: [], shift: [], pelanggan: [] };
   let db = null, session = null, page = 'kasir';
-  let cart = [], disc = { type: 'rp', val: 0 }, orderName = '', member = null, useVoucher = false, memSearch = '';
+  let cart = [], disc = { type: 'rp', val: 0 }, orderName = '', member = null, useVoucher = false, memSearch = '', obId = null; // obId = open bill yang sedang dibuka
   let catSel = 'Semua', search = '';
   let trxDate = todayKey(), kasFrom = todayKey().slice(0, 8) + '01', kasTo = todayKey(), rFrom = todayKey(), rTo = todayKey();
   let loginUser = null, pinBuf = '', busy = false, idleTimer = null, draftTimer = null, pendingRestore = null, renderSeq = 0;
@@ -253,7 +253,7 @@
   }
   function saveDraft() {
     clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => { commit([['meta', { id: 'draft', cart: cart.map(c => Object.assign({}, c)), disc: Object.assign({}, disc), orderName, member, useVoucher }]]).catch(() => {}); }, 300);
+    draftTimer = setTimeout(() => { commit([['meta', { id: 'draft', cart: cart.map(c => Object.assign({}, c)), disc: Object.assign({}, disc), orderName, member, useVoucher, obId }]]).catch(() => {}); }, 300);
   }
   // Membersihkan data dari file backup: angka dipaksa jadi angka, tipe aneh dibuang.
   function sanitize(v, key) {
@@ -509,6 +509,29 @@
   function catOrder() { const out = []; menuSorted().forEach(m => { const k = m.kategori || 'Lainnya'; if (out.indexOf(k) < 0) out.push(k); }); return out.filter(k => !isAddon(k)).concat(out.filter(k => isAddon(k))); }
   function activeMenus() { return menuSorted().filter(m => m.aktif !== false); }
   const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+  /* ---------- OPEN BILL: pesan sekarang, bayar di akhir ---------- */
+  function obList() { const m = S.meta.openbills; return m && Array.isArray(m.list) ? m.list : []; }
+  function obTotal(b) { return (b.cart || []).reduce((a, c) => a + num(c.harga) * num(c.qty), 0); }
+  function obMeta(list) { return ['meta', { id: 'openbills', list }]; }
+  async function obSaveCurrent(nama) {
+    const now = Date.now(), list = obList().slice(), i = obId ? list.findIndex(b => b.id === obId) : -1;
+    const bill = { id: i >= 0 ? obId : uid(), nama: str(nama, 40), cart: cart.map(c => Object.assign({}, c)), disc: Object.assign({}, disc), member, useVoucher,
+      ts: i >= 0 ? list[i].ts : now, upd: now, userNama: session.nama, shiftId: (openShift() || {}).id };
+    if (i >= 0) list[i] = bill; else list.push(bill);
+    await commit([obMeta(list)]);
+    cart = []; disc = { type: 'rp', val: 0 }; orderName = ''; member = null; useVoucher = false; obId = null;
+    return bill;
+  }
+  function obListModal() {
+    const L = obList().slice().sort((a, b) => a.ts - b.ts);
+    openModal('<h3>Open Bill <span class="badge">' + L.length + '</span></h3><p class="muted small">Pesanan yang belum dibayar. Buka untuk menambah pesanan atau membayar.</p>' +
+      (L.length ? '<div class="card flat"><table class="tbl"><thead><tr><th>Nama / meja</th><th>Dibuka</th><th>Pesanan</th><th class="num">Total</th><th></th></tr></thead><tbody>' +
+        L.map(b => '<tr' + (b.id === obId ? ' class="hl"' : '') + '><td><b>' + esc(b.nama) + '</b>' + (b.id === obId ? ' <span class="badge green">di keranjang</span>' : '') + '</td><td>' + esc(ftime(b.ts)) + '<br><small class="muted">' + esc(b.userNama) + '</small></td><td>' +
+          (b.cart || []).map(c => esc(c.qty + '× ' + c.nama)).join('<br>') + '</td><td class="num">' + rp(obTotal(b)) + '</td><td><button class="btn sm primary" data-act="ob-open" data-id="' + esc(b.id) + '">Buka</button> <button class="link danger" data-act="ob-del" data-id="' + esc(b.id) + '">Hapus</button></td></tr>').join('') +
+        '</tbody></table></div>' : '<p class="muted center pad">Tidak ada open bill.</p>') +
+      (isOwner() && S.meta.obLog && S.meta.obLog.list && S.meta.obLog.list.length ? '<h4 class="mt">Open bill yang dihapus</h4><table class="tbl compact"><tbody>' + S.meta.obLog.list.slice(0, 10).map(l => '<tr><td>' + esc(fdt(l.ts)) + '</td><td><b>' + esc(l.nama) + '</b> ' + rp(l.total) + '<br><small class="muted">' + esc(l.items) + '</small></td><td>' + esc(l.alasan) + '<br><small class="muted">' + esc(l.kasir) + (l.owner !== l.kasir ? ' · disetujui ' + esc(l.owner) : '') + '</small></td></tr>').join('') + '</tbody></table>' : '') +
+      '<div class="modal-actions"><button class="btn primary" data-act="close">Tutup</button></div>', true);
+  }
   function pageKasir() {
     const sh = openShift();
     if (!sh) return '<div class="empty-state"><img class="es-logo" src="icons/logo.png" alt=""><h2 class="script">Siap buka hari ini?</h2><p class="muted">Hitung uang di laci sebagai modal awal, lalu buka shift untuk mulai berjualan.</p><button class="btn primary lg" data-act="shift-open">Buka shift</button></div>';
@@ -516,6 +539,7 @@
     if (cats.indexOf(catSel) < 0) catSel = 'Semua';
     return '<div class="pos"><section class="pos-left">' +
       '<div class="pos-top"><label class="searchbox">' + ic('search') + '<input class="inp" type="search" placeholder="Cari menu…" aria-label="Cari menu" data-input="pos-search" value="' + esc(search) + '"></label>' +
+      '<button class="btn sm' + (obList().length ? ' primary' : '') + '" data-act="ob-list" id="ob-btn">Open bill' + (obList().length ? ' (' + obList().length + ')' : '') + '</button>' +
       '<div class="shift-chip"><span>Shift <b>' + esc(sh.userNama) + '</b>, buka ' + ftime(sh.openTs) + '</span><button class="btn sm" data-act="shift-close">Tutup shift</button></div></div>' +
       '<div class="chips">' + cats.map(c => '<button class="chip' + (c === catSel ? ' on' : '') + '" data-act="cat" data-c="' + esc(c) + '">' + esc(c) + '</button>').join('') + '</div>' +
       '<div class="menu-grid" id="menu-grid">' + gridHTML() + '</div></section><aside class="cart" id="cart">' + cartHTML() + '</aside></div>';
@@ -549,7 +573,8 @@
       '<button class="link" data-act="ci-note" data-i="' + i + '">' + (c.catatan ? 'Ubah catatan' : '+ Catatan') + '</button></div>' +
       '<div class="qty"><button data-act="ci-dec" data-i="' + i + '" aria-label="Kurangi">−</button><span>' + c.qty + '</span><button data-act="ci-inc" data-i="' + i + '" aria-label="Tambah">+</button></div>' +
       '<div class="ci-tot">' + rp(c.harga * c.qty) + '</div></div>').join('');
-    return '<div class="cart-head"><h3>Pesanan</h3>' + (cart.length ? '<button class="link danger" data-act="cart-clear">Kosongkan</button>' : '') + '</div>' +
+    const ob = obId && obList().find(b => b.id === obId);
+    return '<div class="cart-head"><h3>Pesanan' + (ob ? ' <span class="badge amber">Open bill: ' + esc(ob.nama) + '</span>' : '') + '</h3>' + (cart.length && !ob ? '<button class="link danger" data-act="cart-clear">Kosongkan</button>' : ob ? '<button class="link" data-act="ob-close">Tutup bill</button>' : '') + '</div>' +
       '<input class="inp" data-input="order-name" placeholder="Nama pelanggan / No. meja (opsional)" maxlength="40" value="' + esc(orderName) + '">' + memberRowHTML() +
       '<div class="cart-items">' + (rows || '<p class="muted center pad">Belum ada item.<br>Ketuk menu untuk menambah.</p>') + '</div>' +
       '<div class="cart-foot"><div class="row"><span>Subtotal</span><span>' + rp(t.sub) + '</span></div>' +
@@ -557,6 +582,7 @@
       (t.mem ? '<div class="row voucher-row"><span>Voucher member ' + memberCfg().pct + '% <small>(' + esc(t.memItem) + ')</small></span><span>-' + rp(t.mem) + '</span></div>' : '') +
       (!discAllowed() ? '<p class="err-text small">Diskon melebihi batas kasir (' + maxDisc() + '%). Ubah diskon atau minta PIN owner.</p>' : '') +
       '<div class="row total"><span>Total</span><span>' + rp(t.total) + '</span></div>' +
+      (cart.length ? '<button class="btn block mt-s" data-act="ob-save">' + (ob ? 'Simpan perubahan open bill' : 'Simpan sebagai open bill (bayar nanti)') + '</button>' : '') +
       '<button class="btn primary xl block" data-act="pay"' + (cart.length ? '' : ' disabled') + '>Bayar ' + rp(t.total) + '</button></div>';
   }
   function memberRowHTML() {
@@ -582,7 +608,11 @@
       '<div><label class="lbl">No. HP (opsional, untuk membedakan nama sama)</label><input class="inp" name="hp" inputmode="tel" maxlength="16"></div></div>' +
       '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Tambah & pilih</button></div></form>');
   }
-  function refreshPos() { const g = $('#menu-grid'), c = $('#cart'); if (g) g.innerHTML = gridHTML(); if (c) c.innerHTML = cartHTML(); saveDraft(); }
+  function refreshPos() {
+    const g = $('#menu-grid'), c = $('#cart'), o = $('#ob-btn'); if (g) g.innerHTML = gridHTML(); if (c) c.innerHTML = cartHTML();
+    if (o) { const n = obList().length; o.textContent = 'Open bill' + (n ? ' (' + n + ')' : ''); o.classList.toggle('primary', !!n); }
+    saveDraft();
+  }
   function quickCash(total) {
     const out = [total];
     [5000, 10000, 20000, 50000, 100000].forEach(d => { const v = Math.ceil(total / d) * d; if (v > total && out.indexOf(v) < 0) out.push(v); });
@@ -634,8 +664,9 @@
       ops.push(['bahan', Object.assign({}, b, { stok: ns })]);
       ops.push(['mutasi', { id: uid(), ts: now, bahanId: bid, jenis: 'jual', qty: -r3(usage[bid]), nilai: -Math.round(usage[bid] * num(b.harga)), ref: trx.id, ket: trx.no, userNama: session.nama }]);
     });
+    if (obId) { trx.openBill = true; ops.push(obMeta(obList().filter(b => b.id !== obId))); }
     await commit(ops);
-    cart = []; disc = { type: 'rp', val: 0 }; orderName = ''; member = null; useVoucher = false;
+    cart = []; disc = { type: 'rp', val: 0 }; orderName = ''; member = null; useVoucher = false; obId = null;
     if (minus) toast('Perhatian: ada stok bahan yang minus. Cek halaman Stok.', 'err');
     return trx;
   }
@@ -656,6 +687,8 @@
   }
   async function shiftCloseModal() {
     const sh = openShift(); if (!sh) return;
+    const nOb = obList().length;
+    if (nOb && !confirm('Masih ada ' + nOb + ' open bill yang belum dibayar (' + rp(obList().reduce((a, b) => a + obTotal(b), 0)) + ').\n\nOpen bill tetap tersimpan dan bisa dibayar di shift berikutnya. Lanjut tutup shift?')) return;
     let info = '<p class="note">Hitung <b>semua uang tunai</b> di laci (termasuk modal awal), lalu masukkan jumlahnya. Hasil selisih akan dilihat oleh owner.</p>';
     if (isOwner()) {
       const s = await shiftSummary(sh);
@@ -1537,6 +1570,36 @@
         '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
     },
     'note-q'(el) { const f = $('form[data-form="ci-note"]'), v = f.catatan.value.trim(); f.catatan.value = (v ? v + ', ' : '') + el.dataset.t; },
+    'ob-list'() { obListModal(); },
+    'ob-save'() {
+      if (!cart.length) return;
+      const ob = obId && obList().find(b => b.id === obId);
+      openModal('<form data-form="ob-save"><h3>' + (ob ? 'Simpan perubahan open bill' : 'Simpan sebagai open bill') + '</h3><p class="muted small">Pesanan disimpan dulu, dibayar nanti. Bahan stok baru terpotong saat dibayar.</p>' +
+        '<label class="lbl">Nama pelanggan / No. meja</label><input class="inp lg" name="nama" maxlength="40" required autofocus value="' + esc(ob ? ob.nama : orderName) + '" placeholder="cth: Meja 3 / Pak Andi">' +
+        '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn primary">Simpan</button></div></form>');
+    },
+    async 'ob-open'(el) {
+      const b = obList().find(x => x.id === el.dataset.id); if (!b) return;
+      if (cart.length && obId !== b.id) {
+        if (obId) { const cur = obList().find(x => x.id === obId); await obSaveCurrent(cur ? cur.nama : orderName || 'Tanpa nama'); }
+        else if (!confirm('Keranjang masih berisi pesanan yang belum disimpan. Kosongkan lalu buka bill "' + b.nama + '"?')) return;
+      }
+      cart = (b.cart || []).map(c => Object.assign({}, c)); disc = b.disc ? Object.assign({}, b.disc) : { type: 'rp', val: 0 };
+      member = pelById(b.member) ? b.member : null; useVoucher = !!(member && b.useVoucher); orderName = b.nama; obId = b.id;
+      closeModal(); refreshPos(); toast('Open bill "' + b.nama + '" dibuka. Tambah pesanan atau tekan Bayar.', 'ok');
+    },
+    async 'ob-close'() {
+      const b = obId && obList().find(x => x.id === obId); if (!b) { obId = null; refreshPos(); return; }
+      await obSaveCurrent(b.nama); refreshPos(); toast('Open bill "' + b.nama + '" disimpan.', 'ok');
+    },
+    'ob-del'(el) {
+      const b = obList().find(x => x.id === el.dataset.id); if (!b) return;
+      openModal('<form data-form="ob-del"><h3>Hapus Open Bill</h3><p><b>' + esc(b.nama) + '</b> · ' + rp(obTotal(b)) + '</p><input type="hidden" name="id" value="' + esc(b.id) + '">' +
+        '<label class="lbl">Alasan</label><input class="inp" name="alasan" maxlength="80" required placeholder="cth: pelanggan batal pesan">' +
+        (isOwner() ? '' : '<label class="lbl">PIN owner</label><input class="inp" type="password" inputmode="numeric" name="pin" required autocomplete="off">') +
+        '<p class="muted small">Pesanan yang sudah dibayar jangan dihapus — buka lalu tekan Bayar.</p>' +
+        '<div class="modal-actions"><button type="button" class="btn" data-act="close">Batal</button><button class="btn danger">Hapus</button></div></form>');
+    },
     'cart-clear'() { if (confirm('Kosongkan pesanan?')) { cart = []; disc = { type: 'rp', val: 0 }; orderName = ''; refreshPos(); } },
     disc() {
       openModal('<form data-form="disc" autocomplete="off"><h3>Diskon</h3><div class="seg"><label><input type="radio" name="type" value="rp"' + (disc.type === 'rp' ? ' checked' : '') + '><span>Rupiah</span></label><label><input type="radio" name="type" value="pct"' + (disc.type === 'pct' ? ' checked' : '') + '><span>Persen %</span></label></div>' +
@@ -1673,6 +1736,20 @@
         nd.approvedBy = o.nama; nd.approvedPct = pct;
       }
       disc = nd; closeModal(); refreshPos();
+    },
+    async 'ob-save'(f, fd) {
+      const nama = str(fd.get('nama'), 40); if (!nama) throw new Error('Isi nama pelanggan / nomor meja.');
+      const b = await obSaveCurrent(nama); closeModal(); refreshPos(); toast('Open bill "' + b.nama + '" tersimpan. Buka lagi lewat tombol Open bill.', 'ok');
+    },
+    async 'ob-del'(f, fd) {
+      const b = obList().find(x => x.id === fd.get('id')); if (!b) throw new Error('Open bill tidak ditemukan.');
+      const alasan = str(fd.get('alasan'), 80); if (!alasan) throw new Error('Isi alasan.');
+      const by = isOwner() ? session : await checkOwnerPin(String(fd.get('pin')));
+      const log = ((S.meta.obLog && S.meta.obLog.list) || []).slice(0, 99);
+      log.unshift({ ts: Date.now(), nama: b.nama, total: obTotal(b), items: (b.cart || []).map(c => c.qty + '× ' + c.nama).join(', ').slice(0, 300), alasan, kasir: session.nama, owner: by.nama });
+      await commit([obMeta(obList().filter(x => x.id !== b.id)), ['meta', { id: 'obLog', list: log }]]);
+      if (obId === b.id) { cart = []; disc = { type: 'rp', val: 0 }; orderName = ''; member = null; useVoucher = false; obId = null; }
+      closeModal(); refreshPos(); toast('Open bill dihapus (tercatat).', 'ok');
     },
     async pay(f, fd) {
       const metode = ['Tunai', 'QRIS', 'Transfer'].indexOf(fd.get('metode')) >= 0 ? fd.get('metode') : 'Tunai';
@@ -2400,6 +2477,7 @@
       if (d.disc) disc = { type: d.disc.type === 'pct' ? 'pct' : 'rp', val: Math.max(0, num(d.disc.val)), approvedBy: d.disc.approvedBy ? str(d.disc.approvedBy, 40) : undefined, approvedPct: num(d.disc.approvedPct) };
       orderName = str(d.orderName, 40);
       member = pelById(d.member) ? d.member : null; useVoucher = !!(member && d.useVoucher);
+      obId = d.obId && obList().some(b => b.id === d.obId) ? d.obId : null;
     }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     bindEvents(); render(); startSync();

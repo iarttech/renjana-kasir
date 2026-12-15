@@ -296,3 +296,7 @@ progress::-moz-progress-bar{background:var(--daun);border-radius:6px}
 .hp-note.err{background:#FBE7E3;border-color:#EBC0B7}
 textarea.code{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;resize:none}
 @media (max-width:760px){.side{padding-bottom:max(6px,env(safe-area-inset-bottom))}.stats .stat{min-width:50%}.tbl{font-size:14px}.tbl th,.tbl td{padding:8px 9px}}
+/* ---------- open bill ---------- */
+.mt-s{margin-top:8px}
+.cart-foot .btn.block.mt-s{margin-bottom:8px}
+tr.hl td{background:#EEF4EA}
